@@ -11,6 +11,8 @@ const methods = [
   ["GET", /^governance$/], ["PUT", /^governance\/policy$/],
   ["POST", /^governance\/controls$/],
   ["GET", /^providers$/], ["POST", /^providers$/], ["POST", /^providers\/test$/],
+  ["GET", /^portfolio$/], ["GET", /^portfolio\/attention$/],
+  ["PUT", /^portfolio\/config$/], ["POST", /^portfolio\/schedule$/], ["POST", /^portfolio\/sweep$/],
 ] as const;
 
 function allowed(method: string, segments: string[]) {
@@ -25,6 +27,14 @@ function allowed(method: string, segments: string[]) {
   if (root === "providers" && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(id ?? "")) {
     if (segments.length === 2) return method === "GET" || method === "PATCH";
     if (segments.length === 3) return method === "POST" && ["grants", "revoke"].includes(action);
+  }
+  if (root === "portfolio" && uuid.test(action ?? "")) {
+    if (segments.length === 3) return method === "GET" && ["decisions", "leases"].includes(id);
+    if (segments.length === 4) {
+      return (id === "missions" && extra === "priority" && ["GET", "PUT"].includes(method))
+        || (method === "POST" && ((id === "attention" && extra === "acknowledge")
+          || (id === "leases" && extra === "request-reconciliation")));
+    }
   }
   return root === "governance" && id === "controls" && uuid.test(action ?? "") && extra === "clear"
     && segments.length === 4 && method === "POST";

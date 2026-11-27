@@ -189,6 +189,19 @@ starvation and reconciliation are routed to owner attention. Actual delivery
 of notifications, conflict arbitration UI, review-window scheduling and
 automatic escalation cadence remain integration work.
 
+The registered `/v1/portfolio` API and `/portfolio` web page expose the
+human control surface. Tenant administrators manage scheduler configuration,
+mission priorities, ticks, decision snapshots and occupied leases; attention
+reads/acknowledgements follow current goal ownership or admin authority.
+Mutations use durable idempotency keys and versioned edits/stop requests
+use If-Match. The same-origin proxy only forwards these explicit operations,
+never claim, heartbeat, physical stop attestations or lease release.
+PostgreSQL HTTP tests exercise the actual registered application with a
+controlled authenticated-identity dependency; browser proxy tests, typecheck,
+lint and production build pass. This is not browser SSO or physical
+reconciliation acceptance. Initial concurrent configuration publication on
+an unprovisioned tenant still needs a dedicated CAS race test.
+
 `aeo_platform.portfolio_order.replay_schedule(snapshot,
 counterfactual_config=...)` is a pure, deterministic historical replay.
 It reproduces order and rejected alternatives, or tests alternate slot/

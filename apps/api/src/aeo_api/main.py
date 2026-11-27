@@ -14,6 +14,7 @@ from aeo_api.routes.health import router as health_router
 from aeo_api.routes.missions import router as missions_router
 from aeo_api.routes.opportunities import router as opportunities_router
 from aeo_api.routes.overview import router as overview_router
+from aeo_api.routes.portfolio import router as portfolio_router
 from aeo_api.routes.providers import router as providers_router
 from aeo_api.routes.sources import router as sources_router
 from aeo_api.routes.world import router as world_router
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     application.include_router(goals_router)
     application.include_router(missions_router)
     application.include_router(governance_router)
+    application.include_router(portfolio_router)
     application.include_router(providers_router)
     return application
 

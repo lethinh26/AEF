@@ -59,6 +59,7 @@ const groups = [
   {
     label: "EXECUTION",
     items: [
+      { label: "Portfolio", href: "/portfolio", icon: "activity" as const },
       { label: "Missions", href: "/missions", icon: "rocket" as const },
       { label: "Approvals", href: "/approvals", icon: "shield" as const },
       { label: "Governance", href: "/governance", icon: "settings" as const },
@@ -75,6 +76,7 @@ function currentLabel(pathname: string): string {
   if (pathname.startsWith("/sources")) return "Sources";
   if (pathname.startsWith("/evidence")) return "Evidence";
   if (pathname.startsWith("/opportunities")) return "Opportunities";
+  if (pathname.startsWith("/portfolio")) return "Portfolio";
   if (pathname.startsWith("/missions")) return "Missions";
   if (pathname.startsWith("/approvals")) return "Approvals";
   if (pathname.startsWith("/governance")) return "Governance";

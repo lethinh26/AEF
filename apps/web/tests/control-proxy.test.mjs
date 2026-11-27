@@ -60,3 +60,42 @@ test("control proxy limits queries and does not leak upstream errors", async t =
   assert.equal(response.status, 503);
   assert.match((await response.json()).message, /unavailable/);
 });
+
+test("portfolio exposes only human control routes and preserves stop fence", async t => {
+  const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.pathname.endsWith("/request-reconciliation")) {
+      assert.equal(options.headers.get("If-Match"), '"7"');
+      assert.equal(options.headers.get("Idempotency-Key"), id);
+      assert.deepEqual(JSON.parse(new TextDecoder().decode(options.body)), { fence: 9 });
+    }
+    return Response.json({ path: url.pathname, method: options.method, search: url.search });
+  });
+  const routes = [
+    [GET, "GET", ["portfolio"]], [GET, "GET", ["portfolio", "attention"]],
+    [PUT, "PUT", ["portfolio", "config"]],
+    [POST, "POST", ["portfolio", "schedule"]], [POST, "POST", ["portfolio", "sweep"]],
+    [GET, "GET", ["portfolio", "decisions", id]], [GET, "GET", ["portfolio", "leases", id]],
+    [GET, "GET", ["portfolio", "missions", id, "priority"]],
+    [PUT, "PUT", ["portfolio", "missions", id, "priority"]],
+    [POST, "POST", ["portfolio", "attention", id, "acknowledge"]],
+    [POST, "POST", ["portfolio", "leases", id, "request-reconciliation"]],
+  ];
+  for (const [handler, method, segments] of routes) {
+    const path = segments.join("/");
+    const response = await handler(new Request(origin + "/api/control/" + path + "?offset=0&limit=25&actor=forged", {
+      method, headers: { ...headers, "If-Match": '"7"', "Idempotency-Key": id },
+      ...(path.endsWith("/request-reconciliation") ? { body: JSON.stringify({ fence: 9 }) } : {}),
+    }), context(...segments));
+    assert.equal(response.status, 200, path);
+    assert.deepEqual(await response.json(), { path: "/v1/" + path, method, search: method === "GET" ? "?limit=25&offset=0" : "" });
+  }
+  for (const segments of [
+    ["portfolio", "leases", id, "claim"], ["portfolio", "leases", id, "heartbeat"],
+    ["portfolio", "leases", id, "reconcile"], ["portfolio", "leases", id, "release"],
+    ["portfolio", "leases", "not-a-uuid", "request-reconciliation"],
+    ["portfolio", "decisions", id], ["portfolio", "missions", id, "execute"],
+  ]) {
+    assert.equal((await POST(new Request(origin + "/api/control", { method: "POST", headers }), context(...segments))).status, 404);
+  }
+  assert.equal(upstream.mock.callCount(), routes.length);
+});
