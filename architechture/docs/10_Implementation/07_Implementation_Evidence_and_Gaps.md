@@ -32,6 +32,8 @@ for implementation stories see [Engineering backlog](06_Engineering_Backlog.md).
 | Scoped exact budget accounting | `9f0cb7d` |
 | Host-local durable sandbox custody | `5a4f754` |
 | Observer identity, source quality and artifact review | `397b95e`, `401075f`, `42e160d` |
+| Native safe-boundary custody and early denial audit | `7801ab7`, `e9109d7` |
+| Installed hostile README scenario and fixture delivery settlement | `7995b51`, `2449e14` |
 
 ## Blueprint, product and foundation
 
@@ -63,9 +65,9 @@ for implementation stories see [Engineering backlog](06_Engineering_Backlog.md).
 | `04_Decisions/01_Decision_Intelligence.md` | Durable decisions and alternatives/dispositions, bounded resource and scope checks, risk-dependent denial/approval. | Full decision taxonomy, uncertainty decomposition, VOI, falsifiability, human quality comparison and overrides with causal evaluation. |
 | `04_Decisions/02_Portfolio_Scheduler.md` | Actual concurrent PG repo exclusion, deterministic allocation, resource/budget constraints, leases/fences and owner attention. | Distributed resource graph, fairness/starvation measurement, preemption with physical stop proof, simulation/throughput experiments. |
 | `04_Decisions/03_Autonomy_Graduation.md` | Explicit owner policy/warrant, risk/autonomy bounds, fail-closed revocation and local capability promotion gates. | Evidence-driven autonomy graduation/decay, calibrated blast-radius budget and per-project quality/time metrics. No automatic escalation implemented. |
-| `05_Missions/01_Mission_Protocol.md` | Versioned contract, state/transition ledger, scoped authorization, local prepare/execute/verify, immutable artifact custody, cancellation fence and inconclusive outcome. | General DAG/task types, full delivery settlement, durable long-horizon continuation, compensation and independent finalization. |
+| `05_Missions/01_Mission_Protocol.md` | Versioned contract, state/transition ledger, scoped authorization, local prepare/execute/verify, immutable artifact custody, cancellation fence, inconclusive outcome and observed private Git/PR fixture delivery settlement. | General DAG/task types, production delivery settlement, durable long-horizon continuation, compensation and independent finalization. |
 | `05_Missions/02_Dynamic_Organization.md` | Bounded single-slot dispatcher, independent logical verifier identity and artifact handshake. | Organization compiler, role allocation/topology upgrades, general parallel teams, physical process isolation and comparative topology evidence. |
-| `05_Missions/03_Long_Horizon_Reliability.md` | Version/lease CAS, snapshot/checkpoint verification, PR intent/reconciliation, sandbox custody before create/start and scoped reaper. | True process-kill-at-step recovery, resumed tool dialogue, host inventory, unknown effects, independently proven physical stop/release, saga compensation and partition experiments. |
+| `05_Missions/03_Long_Horizon_Reliability.md` | Version/lease CAS, snapshot/checkpoint verification, PR intent/reconciliation, sandbox custody before create/start and scoped reaper; bounded per-step native transcript and snapshot custody, read-only reload under original live authority and rejection of corrupt/foreign/in-flight state. | True process-kill-at-step recovery, resumed tool dialogue, host inventory, unknown effects, independently proven physical stop/release, saga compensation and partition experiments. |
 | `06_Production/01_OpenAI_Compatible_Runtime.md` | Native typed HTTP loop, provider probe and immutable profile/grant, bounded tool gateway, live checks, egress and pinned image/sandbox. | Live approved provider/model catalog and compatibility, controlled fallback, complete retrieval/context engine and production resource measurements. |
 | `06_Production/02_Generative_Product_Line.md` | Narrow existing-repo repair, typed intent/contract, bounded deterministic Git and protected verification. | Clarification compiler for ambiguous product requirements, new product generation/composition, reusable product blueprints, migration/dependency rollout and general domain acceptance. |
 | `06_Production/03_Independent_Verification.md` | Protected Docker oracle checks actual canonical artifacts, strict positive report counts, immutable checkpoint/report pins, exact review; inconclusive report never certifies improvement. | Independently isolated production verifier roles, other frameworks/oracles, live deployment, causal counterfactuals and complete promotion evaluation. |
@@ -80,7 +82,7 @@ for implementation stories see [Engineering backlog](06_Engineering_Backlog.md).
 | `07_Evolution/04_Counterfactuals_and_Learning_Errors.md` | Recorded non-actions, immutable decision/evaluation evidence, explicit inconclusive state. | Full historical decision replay without future leakage, learning from non-action/incident, causal control cohorts and falsification/learning budget. |
 | `08_Governance/01_Policy_Engine.md` | Policy evaluated outside model; current tenant/goal/epoch/lease/warrant/binding/permit, budget and dual approval, durable audit and revoke. | Complete tool coverage, deployed policy service isolation, external credential broker revoke and all negative security scenarios. |
 | `08_Governance/02_Security_Privacy_Supply_Chain.md` | Tenant-scoped queries, egress/SSRF checks, synthetic mounted credentials, no-network bounded non-root Docker, immutable evidence pins, exact artifact review. | Independently isolated hostile execution, deployment RLS/least privilege, secret rotation, retention/erasure, SBOM/supply-chain signing and real operational security exercise. |
-| `08_Governance/03_Threat_Model.md` | Negative tests for injected tool proposals, traversal, authority revocation, stale/forged approvals, object swap, duplicate external effects and unauthorized reads. | Complete threat inventory validation, red-team campaign, incident recovery/disaster drills, measured residual risk and security alerts. |
+| `08_Governance/03_Threat_Model.md` | Negative tests for injected tool proposals, traversal, authority revocation, stale/forged approvals, object swap, duplicate external effects and unauthorized reads; installed hostile README episode with actual operation denial audit and independent verification of a safe repair. | Complete threat inventory validation, live-provider red-team campaign, incident recovery/disaster drills, measured residual risk and security alerts. |
 
 ## Platform, research and acceptance
 
@@ -122,7 +124,7 @@ evidence supplement is additive.
    blocked operation; use a properly authorized verification environment
    before committing this schema group.
 2. Highest-priority mission gaps are safe exact-step restart, independently
-   attested physical stop/release, actual delivery authorization/settlement and
+   attested physical stop/release, production delivery authorization/settlement and
    compensation. Local Docker cleanup and controlled remote reconciliation
    must not be treated as complete production recovery.
 3. Broader world/causal/decision, goal conflicts, topology/product generation,
@@ -140,6 +142,19 @@ integration and seven review presentation tests; 19 proxy tests and frontend
 typecheck/lint/build passed. The aggregate result predates that last group.
 Ruff lint passed at the aggregate checkpoint; 22 files did not meet the
 format check. This is not a completely clean global quality report.
+
+The next verified group (`7801ab7`, `e9109d7`, `7995b51`, `2449e14`)
+adds installed per-step custody, early denial audit, hostile README regression
+and private fixture delivery lifecycle/settlement. The focused suite passed
+73 tests; the combined actual mission/delivery suite passed 19 tests without
+skips in 309.74 seconds (1,673 SQLAlchemy warnings). See the updated
+[acceptance matrix](04_Acceptance_Test_Matrix.md) for the exact selection and
+the controlled HTTP boundary. See
+`packages/platform-core/RUNTIME_BOUNDARY_INTEGRATION.md`,
+`docs/runbooks/CASEBOOK_E.md` and
+`packages/platform-core/LOCAL_GIT_DELIVERY_INTEGRATION.md` for implementation
+details and limits. A03 now has verified local scenario evidence; M01 remains
+partial because the loader is not a replacement executor or resume grant.
 
 **Release status: ITERATE.** No production push, deployment, real external PR,
 credential use or modification of user data was authorized or performed as

@@ -73,3 +73,9 @@ in-memory workspace after a patch, tampered object and wrong-run rejection,
 refusal during a subsequent started provider operation, and the unchanged
 final independent-verification path. Provider HTTP is controlled transport.
 These are not physical process-restart or live-provider acceptance.
+
+The seven focused boundary tests and 54 native runtime tests passed as
+part of a 73-test focused regression. The four installed executor cases,
+including the fresh-workspace reload/tamper/in-flight suffix checks,
+passed as part of the 19-test combined mission/delivery regression
+(309.74 seconds, no failures or skips, 1,673 SQLAlchemy warnings).

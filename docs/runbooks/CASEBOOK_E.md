@@ -66,3 +66,11 @@ reconciliation required. A safe candidate reaches `READY_TO_DELIVER`, with no
 PR creation, production delivery or claimed outcome. Report actual passed and
 skipped counts from the selected tier; collection does not establish that the
 installed infrastructure scenario ran.
+
+The final combined authorized fixture regression ran all eight cases,
+including all five installed-worker cases, with no skips or failures:
+19 tests across the executor, hostile README, native ledger and local
+delivery suites passed in 309.74 seconds (1,673 SQLAlchemy warnings).
+An earlier run failed five overly broad audit assertions on the legitimate
+trusted preparation command reference; the final checks distinguish it from
+raw held-out content or provider-facing oracle exposure.

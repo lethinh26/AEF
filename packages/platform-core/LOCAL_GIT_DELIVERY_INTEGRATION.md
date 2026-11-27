@@ -152,10 +152,13 @@ deprecation warnings. The synthetic DELIVERING gate, controlled remote PR
 and unresolved delivery hold remain explicit limitations. This does not
 verify the amended migration 0018 or live external delivery.
 
-The new focused denial tests in `test_local_delivery_lifecycle.py` can run
-without database credentials; the updated end-to-end lifecycle test still
-requires the explicit disposable fixture opt-in. Historical results do not
-verify the new lifecycle path.
+The 12 focused denial tests in `test_local_delivery_lifecycle.py` passed
+without database credentials. The updated end-to-end lifecycle test also
+passed with the explicit disposable fixture opt-in as part of the 19-test
+mission/delivery regression (309.74s, no skips/failures, 1,673 SQLAlchemy
+warnings). This verifies the new local lifecycle path, including withheld
+PR observation, exact pre-reserved quota, idempotent observed settlement
+and lease reconciliation request, not production publication.
 
 ## Human review of the exact verified candidate
 

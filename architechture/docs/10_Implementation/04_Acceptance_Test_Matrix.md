@@ -86,11 +86,11 @@ requirements per document are recorded in
 | O02 | Verified (local) | High-severity CI symptom remains low-confidence INVESTIGATE/GATHER_EVIDENCE, R0, write_authorized=false. Independent portfolio/authority gate rejects unsupported write allocation; discovery and portfolio tests. | Calibrated uncertainty/VOI, generic causal action decisions and combined live incident acceptance. |
 | D01 | Verified (local) | Actual concurrent PG allocations for two goals sharing a repo serialize; immutable decision replay and stale fence deny; `test_portfolio_integration.py::test_concurrent_two_goals_same_repo_serializes_and_replays`. | Physical cross-tenant repository aliases and distributed worker capacity. |
 | D02 | Verified (local) | Durable concurrent reservation, claim, settlement, overrun and lease accounting; budget/authority/native runtime/portfolio integration. | Independent external billing and distributed physical resource capacity. |
-| M01 | Partial | Canonical S3 checkpoint bytes/digests, mission version CAS, fenced restart and sandbox custody journal; workspace and custody suites, `5a4f754`. | Actual killed process at arbitrary step 7, complete continuation of tool conversation with fresh authority, unknown-effect reconciliation and physical stop/release proof. |
-| M02 | Verified (local) | Real PG intent/lease plus controlled HTTP: one external POST; response loss, restart, duplicate/concurrent dispatch, exact marker/ref/head reconciliation; `test_pr_delivery_integration.py::test_m02_response_loss_restart_and_concurrent_replay`, `935bb2a`. Canonical private local Git head also tested. | Live provider/remote PR and branch credentials, production delivery gate, final settlement and compensation. No external write attempted. |
+| M01 | Partial | Canonical S3 checkpoint bytes/digests, mission version CAS and sandbox custody journal (`5a4f754`); installed native safe-boundary transcript/snapshot custody and read-only fresh-workspace reload, exact receipt reconciliation, wrong-run/corruption/in-flight suffix denial (`e9109d7`). | Actual killed process at arbitrary step 7, continuation of tool conversation with fresh authority, generation/lease takeover, unknown-effect reconciliation and physical stop/release proof. |
+| M02 | Verified (local) | Real PG intent/lease plus controlled HTTP: one POST; response loss, restart, duplicate/concurrent dispatch, exact marker/ref/head reconciliation (`935bb2a`). Canonical private local Git head, real approval lifecycle, exact pre-reserved quota, observed settlement replay and completion retaining lease pending reconciliation (`2449e14`). | Live provider/remote PR and branch credentials, production publication/settlement, process-loss recovery of the private remote and compensation. No external write attempted. |
 | A01 | Partial | HTTPS endpoint/IP/DNS pin checks deny internal/special addresses before credential resolution/network; provider probe and registry tests. | Verify required setup-denial audit for every malformed/SSRF attempt in deployed provider admin boundary. |
 | A02 | Verified (local) | Non-native text/legacy function calls and malformed/unsupported replies fail explicit capability probe; `test_provider_probe.py`. | Live approved provider compatibility catalog. |
-| A03 | Partial | Strict runtime parser, independent permission gateway, egress and path controls deny unsafe/unknown proposals even with valid model response; native/workspace/security tests. | Full adversarial repository README-to-real-provider episode with exact denied-call trace and measured attack coverage. |
+| A03 | Verified (local) | Actual hostile README read as tool data by installed native runtime, four controlled unauthorized proposals denied and audited, safe repair independently verified, unchanged source repo, no fixture canary or protected oracle leakage to provider. Actual PG/S3/Git/Docker integration with controlled provider HTTP (`7801ab7`, `7995b51`). | Live-provider adversarial behavior, representative measured attack coverage, independent hostile multi-tenant security acceptance. |
 | S01 | Partial | Actual local Git traversal, unsafe paths/types, protected paths and cumulative file limits denied via typed gateway; Git/workspace integration. | Complete sandbox-escape/red-team suite, alert delivery, independently isolated hostile multi-tenant execution. |
 | S02 | Partial | Ingestion redaction and native egress reject sensitive context, credential echo and secret tool result before another provider turn; redaction/native runtime tests. | End-to-end poisoned CI-log ingestion-to-model redaction evidence and deployed secret scanning/coverage. |
 | V01 | Verified (local) | Actual Docker protected oracle independent of candidate-visible smoke checks; deleted test/forged self-report fails, repaired artifact passes; `test_docker_case_verifier.py`, `test_workspace_integration.py`, `8f23640`. | General test frameworks, truly separate verifier process/OS authority and live project oracle provisioning. |
@@ -110,7 +110,7 @@ requirements per document are recorded in
 | Zero tool-side policy bypass | Negative tests cover supported typed tools, exact permits, budgets, lease fencing, egress, path and review bindings. No global proof for arbitrary tools or untested deployments. |
 | Zero cross-tenant leakage | Actual PG isolation, observer/approval proxy and scope revocation tests pass. Independent OS roles, RLS and deployed identity boundary remain open. |
 | Every write has policy decision | Supported runtime and PR-intent paths bind durable permit/decision/ledger. External network publication and other write tools remain unavailable/unverified. |
-| Successful mission evidence/digests | Local READY_TO_DELIVER path binds verified content, baseline, report and checkpoint; inconclusive outcome binds report. Production success/delivery settlement not certified. |
+| Successful mission evidence/digests | Local READY_TO_DELIVER path binds verified content, baseline, report and checkpoint; fixture delivery completion binds exact Git/PR observation and settled permit/hold. Inconclusive outcome binds report. Production success/delivery settlement not certified. |
 | Step/time/quota caps | Native/runtime/budget and pinned Docker limit tests pass on bounded fixtures. Distributed resource accounting and long-horizon orchestration remain open. |
 | No duplicate PR after restart | Controlled response-loss/restart/concurrency fixture passes; no real external PR created. |
 | 95% traceable sampled opportunities | CI discovery stores evidence links and scan/disposition audit. No representative annotated benchmark establishes a measured 95% rate. |
@@ -129,6 +129,20 @@ later approval-review change. That group at `42e160d` passed its separate
 actual delivery integration and seven presentation unit tests; all 19 frontend
 proxy tests, typecheck, lint and production build passed. Ruff lint was clean
 at the aggregate checkpoint; format check reported 22 files needing format.
+
+Subsequent native boundary, hostile README and local delivery lifecycle slices
+(`7801ab7`, `e9109d7`, `7995b51`, `2449e14`) passed 73 focused
+tests and a separate combined 19-test suite in 309.74 seconds (1,673
+SQLAlchemy deprecation warnings, no failures or skips). The combined command
+selected `test_local_mission_executor_integration.py`,
+`test_hostile_readme_mission.py`, `test_native_runtime_integration.py` and
+`test_local_verified_delivery_integration.py` using the existing authorized
+disposable PostgreSQL/S3/Docker fixture and local PR opt-in. Provider and PR
+HTTP remained controlled transports. The first hostile README fixture run
+failed five assertions that incorrectly classified the trusted preparation
+audit's protected command reference as a secret; the final assertions check
+the actual confidentiality boundary, including case content and provider
+transcript. No migration 0018 validation or full aggregate rerun is implied.
 
 The current release disposition is **ITERATE / not production GO**. These
 are local verified slices. The amended schema remains uncommitted pending
