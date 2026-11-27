@@ -22,12 +22,23 @@ from aeo_platform.runtime_authority import (
     RuntimeDenied,
     TenantProviderBroker,
 )
+from aeo_platform.runtime_boundaries import (
+    BoundaryCall,
+    BoundaryExchange,
+    BoundaryPhase,
+    RuntimeBoundary,
+    RuntimeBoundarySink,
+    completion_digest,
+    task_digest,
+)
 from aeo_platform.runtime_ledger import PostgresRuntimeLedger
 from aeo_platform.runtime_protocol import (
     SYSTEM,
     NativeCompletion,
     encode_document,
     extract_usage,
+    native_document,
+    native_exchange_messages,
     parse_completion,
     parse_document,
     scan_egress,
@@ -49,6 +60,7 @@ class NativeRuntime:
     ledger: PostgresRuntimeLedger
     tools: RuntimeToolGateway
     transport: ProbeTransport
+    boundaries: RuntimeBoundarySink | None = None
 
     async def run(self, binding: RuntimeBinding, task: RuntimeTask) -> RuntimeOutcome:
         """Called only by the trusted scheduler. Result is transient candidate or stop.
@@ -94,6 +106,24 @@ class NativeRuntime:
             scan_egress(messages)
             seen_ids: set[str] = set()
             seen_proposals: set[str] = set()
+            history: list[BoundaryExchange] = []
+            task_pin = task_digest(task)
+            system_pin = sha256_bytes(SYSTEM.encode("utf-8"))
+            schema_pin = None
+
+            def boundary(phase, *, pending=None, candidate=None):
+                return RuntimeBoundary(
+                    phase=phase,
+                    requests=counters.requests,
+                    steps=counters.steps,
+                    task_digest=task_pin,
+                    system_digest=system_pin,
+                    schema_digest=schema_pin,
+                    history=tuple(history),
+                    pending=pending,
+                    candidate_completion_digest=candidate,
+                )
+
             # The deadline starts from the real persisted mission start, not
             # from a model response or a restarted runtime's local clock.
             async with asyncio.timeout(remaining):
@@ -103,20 +133,13 @@ class NativeRuntime:
                         return outcome(RuntimeReason.AUTHORITY_DENIED)
                     profile = access.provider.profile
                     schemas = self.tools.registry.schemas(access)
-                    document = {
-                        "model": profile.model,
-                        "messages": messages,
-                        "stream": False,
-                        "max_tokens": grant.max_output_tokens,
-                    }
-                    if schemas:
-                        document.update(
-                            {
-                                "tools": schemas,
-                                "tool_choice": "auto",
-                                "parallel_tool_calls": False,
-                            }
-                        )
+                    current_schema_pin = sha256_bytes(encode_document(schemas))
+                    if schema_pin is not None and schema_pin != current_schema_pin:
+                        return outcome(RuntimeReason.AUTHORITY_DENIED)
+                    schema_pin = current_schema_pin
+                    document = native_document(
+                        profile.model, messages, grant.max_output_tokens, schemas
+                    )
                     scan_egress(document)
                     body = encode_document(document)
                     # A conservative byte ceiling + framing margin is not an
@@ -128,12 +151,32 @@ class NativeRuntime:
                         or token_upper_estimate > grant.max_input_tokens
                     ):
                         return outcome(RuntimeReason.LIMIT_REACHED)
-                    answer = await self._invoke(binding, access, document, body, counters)
+                    answer = await self._invoke(
+                        binding,
+                        access,
+                        document,
+                        body,
+                        counters,
+                        initial_boundary=(
+                            boundary(BoundaryPhase.PROVIDER_READY)
+                            if self.boundaries is not None and counters.requests == 0
+                            else None
+                        ),
+                    )
                     # A revoked/changed mission never consumes returned content.
                     access = await self.authority.check(binding)
                     if access.grant_digest != initial.grant_digest:
                         return outcome(RuntimeReason.AUTHORITY_DENIED)
                     if answer.candidate is not None:
+                        if self.boundaries is not None:
+                            await self.boundaries.record(
+                                binding,
+                                access,
+                                boundary(
+                                    BoundaryPhase.CANDIDATE_READY,
+                                    candidate=completion_digest(answer),
+                                ),
+                            )
                         return outcome(RuntimeReason.CANDIDATE, answer.candidate)
                     call = answer.call
                     if call is None:
@@ -149,35 +192,36 @@ class NativeRuntime:
                         return outcome(RuntimeReason.NO_PROGRESS)
                     seen_ids.add(call.call_id)
                     seen_proposals.add(proposal)
+                    if self.boundaries is not None and self._checkpointable_call(access, call):
+                        await self.boundaries.record(
+                            binding,
+                            access,
+                            boundary(
+                                BoundaryPhase.TOOL_READY, pending=BoundaryCall.from_native(call)
+                            ),
+                        )
                     counters.steps += 1
                     result = await self.tools.execute(binding, access, call)
                     # Keep protocol roles and call IDs; never interpolate
                     # provider/tool output into privileged system instructions.
-                    messages.extend(
-                        [
-                            {
-                                "role": "assistant",
-                                "content": None,
-                                "tool_calls": [
-                                    {
-                                        "id": call.call_id,
-                                        "type": "function",
-                                        "function": {
-                                            "name": call.name,
-                                            "arguments": encode_document(call.arguments).decode(
-                                                "ascii"
-                                            ),
-                                        },
-                                    }
-                                ],
-                            },
-                            {
-                                "role": "tool",
-                                "tool_call_id": call.call_id,
-                                "content": result.content,
-                            },
-                        ]
-                    )
+                    messages.extend(native_exchange_messages(call, result))
+                    if self.boundaries is not None:
+                        # The completed tool result must pass the same literal
+                        # credential scan before becoming a protected artifact.
+                        access = await self.authority.check(binding)
+                        if access.grant_digest != initial.grant_digest:
+                            return outcome(RuntimeReason.AUTHORITY_DENIED)
+                        credential_lease = await self.broker.acquire(binding, access)
+                        scan_egress(
+                            messages, known_values=(credential_lease.credential.get_secret_value(),)
+                        )
+                        del credential_lease
+                        history.append(
+                            BoundaryExchange(call=BoundaryCall.from_native(call), result=result)
+                        )
+                        await self.boundaries.record(
+                            binding, access, boundary(BoundaryPhase.PROVIDER_READY)
+                        )
                 return outcome(RuntimeReason.LIMIT_REACHED)
         except RuntimeDenied as error:
             return outcome(error.reason)
@@ -188,6 +232,21 @@ class NativeRuntime:
         except Exception:
             return outcome(RuntimeReason.RECONCILIATION_REQUIRED)
 
+    def _checkpointable_call(self, access, call):
+        # Screening is not authority. Unknown/malformed proposals still reach
+        # the gateway's metadata-only denial audit, not a recovery artifact.
+        tool = next(
+            (tool for tool in self.tools.registry.available(access) if tool.name == call.name), None
+        )
+        if tool is None:
+            return False
+        try:
+            normalized = tool.argument_model.model_validate(call.arguments, strict=True)
+            scan_egress(normalized.model_dump(mode="json"))
+        except (RuntimeDenied, ValueError, TypeError):
+            return False
+        return True
+
     async def _invoke(
         self,
         binding: RuntimeBinding,
@@ -195,6 +254,8 @@ class NativeRuntime:
         document: dict,
         body: bytes,
         counters: _Counters,
+        *,
+        initial_boundary: RuntimeBoundary | None = None,
     ) -> NativeCompletion:
         grant, profile = access.provider.grant, access.provider.profile
         remaining = (access.deadline - datetime.now(UTC)).total_seconds()
@@ -207,6 +268,8 @@ class NativeRuntime:
                 lease = await self.broker.acquire(binding, access)
                 # Match exact actual secret literal as well as common patterns.
                 scan_egress(document, known_values=(lease.credential.get_secret_value(),))
+                if initial_boundary is not None:
+                    await self.boundaries.record(binding, access, initial_boundary)
                 claim_attempted = True
                 started = await self.ledger.start(
                     binding,
@@ -311,6 +374,11 @@ class NativeRuntime:
                     reason=reason,
                     http_status=http_status,
                     reported_model_digest=reported_model_digest,
+                    completion_digest=(
+                        completion_digest(answer)
+                        if self.boundaries is not None and reason is None and answer is not None
+                        else None
+                    ),
                 )
         except asyncio.CancelledError:
             raise

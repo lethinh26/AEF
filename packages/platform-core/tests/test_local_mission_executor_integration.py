@@ -3,8 +3,9 @@
 import asyncio
 import json
 import os
+from dataclasses import replace
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 from aeo_contracts.governance import Principal, PrincipalType, contract_digest
@@ -20,8 +21,8 @@ from aeo_platform.git_workspace import GitSnapshot
 from aeo_platform.local_mission_executor import LocalExecutionDenied, LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.mission_dispatch import MissionDispatcher
-from aeo_platform.mission_workspace_custody import WorkspaceCustody
-from aeo_platform.models import AuditEvent
+from aeo_platform.mission_workspace_custody import CustodyDenied, WorkspaceCustody
+from aeo_platform.models import ArtifactMetadata, AuditEvent
 from aeo_platform.provider_models import (
     ProviderCurrent,
     ProviderGrantRecord,
@@ -38,9 +39,17 @@ from aeo_platform.provider_registry import (
 )
 from aeo_platform.provider_transport import ProbeHTTPResponse
 from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
+from aeo_platform.runtime_boundaries import BoundaryPhase
+from aeo_platform.runtime_boundary_custody import BOUNDARY_MEDIA_TYPE, RuntimeBoundaryCustody
 from aeo_platform.runtime_protocol import sha256_bytes
+from aeo_platform.runtime_tools import RuntimeToolRegistry
 from aeo_platform.sandbox_custody import Phase, SandboxJournal
-from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry, PublicTest
+from aeo_platform.workspace_tools import (
+    LocalRepository,
+    LocalRepositoryRegistry,
+    MissionWorkspace,
+    PublicTest,
+)
 from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration, response
 from sqlalchemy import select
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
@@ -85,6 +94,7 @@ async def test_supervised_native_mission_execution(
     providers_cleanup,
     mode,
     tmp_path,
+    monkeypatch,
 ):
     root, git, commit, loader = local_repository
     auth = portfolio.authority
@@ -226,6 +236,61 @@ async def test_supervised_native_mission_execution(
 
         transport.callback = revoke_mid_request
     store, _ = durable_store
+    restored = []
+    if mode == "success":
+        original_record = RuntimeBoundaryCustody.record
+
+        async def record_and_reload(writer, binding, access, boundary):
+            await original_record(writer, binding, access, boundary)
+            if boundary.steps != 2:
+                return
+            fresh = MissionWorkspace(writer.workspace.lease, writer.workspace.baseline)
+            reader = replace(
+                writer,
+                workspace=fresh,
+                registry=RuntimeToolRegistry(
+                    tuple(replace(tool, workspace=fresh) for tool in writer.registry.tools)
+                ),
+            )
+            loaded = await reader.load_latest(binding)
+            assert loaded.boundary == boundary
+            assert loaded.boundary.phase is BoundaryPhase.PROVIDER_READY
+            assert loaded.boundary.history[0].call.call_id == "repair"
+            assert loaded.candidate.digest == fixed.digest
+            assert loaded.candidate.as_dict()["main.sh"] == FIXED_SCRIPT
+            assert len(loaded.executed_permit_ids) == 1
+            assert fresh._candidate.digest == baseline.digest and not fresh._executed
+            with pytest.raises(CustodyDenied, match="boundary_binding_mismatch"):
+                await reader.load_latest(binding.model_copy(update={"run_id": uuid4()}))
+            async with sessions() as session:
+                artifact = await session.get(
+                    ArtifactMetadata, uuid5(binding.run_id, "runtime-boundary:2")
+                )
+                key, size = artifact.storage_key, artifact.size_bytes
+            body = await store.get_bytes(key, max_bytes=size)
+            corrupted = body[:-1] + b" "
+            assert corrupted != body
+            await store.put_bytes(
+                key, corrupted, content_type=BOUNDARY_MEDIA_TYPE, sha256=sha256_bytes(corrupted)[7:]
+            )
+            try:
+                with pytest.raises(CustodyDenied, match="boundary_digest_mismatch"):
+                    await reader.load_latest(binding)
+            finally:
+                await store.put_bytes(
+                    key, body, content_type=BOUNDARY_MEDIA_TYPE, sha256=sha256_bytes(body)[7:]
+                )
+            restored.append((reader, binding))
+
+        async def check_inflight_suffix():
+            if len(transport.calls) == 2:
+                assert len(restored) == 1
+                reader, binding = restored[0]
+                with pytest.raises(CustodyDenied):
+                    await reader.load_latest(binding)
+
+        monkeypatch.setattr(RuntimeBoundaryCustody, "record", record_and_reload)
+        transport.callback = check_inflight_suffix
     executor = LocalMissionExecutor(
         coordinator,
         oracle.identity,
@@ -304,6 +369,10 @@ async def test_supervised_native_mission_execution(
         assert len(transport.calls) == 3 and len(permits) == 2 and len(holds) == 7
         assert all(row.status == "settled" for row in holds)
         assert current.checkpoint.checkpoint.consumed_steps == 8
+        assert len(restored) == 1
+        assert sorted(
+            row.details["step"] for row in traces if row.action == "runtime.boundary.committed"
+        ) == list(range(6))
         snapshots = await executor.custody.load(coordinator, binding)
         assert snapshots.candidate.as_dict()["main.sh"] == FIXED_SCRIPT
         assert current.verified_artifact_digest == snapshots.candidate.digest

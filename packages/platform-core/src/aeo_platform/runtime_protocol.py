@@ -37,6 +37,39 @@ def encode_document(value: object) -> bytes:
         raise RuntimeDenied(RuntimeReason.INVALID_RESPONSE) from None
 
 
+def native_document(model, messages, max_output_tokens, schemas):
+    """One canonical wire constructor for dispatch and receipt reconstruction."""
+    document = {
+        "model": model,
+        "messages": messages,
+        "stream": False,
+        "max_tokens": max_output_tokens,
+    }
+    if schemas:
+        document.update({"tools": schemas, "tool_choice": "auto", "parallel_tool_calls": False})
+    return document
+
+
+def native_exchange_messages(call, result):
+    return [
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": call.call_id,
+                    "type": "function",
+                    "function": {
+                        "name": call.name,
+                        "arguments": encode_document(call.arguments).decode("ascii"),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": call.call_id, "content": result.content},
+    ]
+
+
 def scan_egress(value: object, *, known_values: tuple[str, ...] = ()) -> None:
     """Reject rather than mutate protocol messages; independent of model instructions.
 

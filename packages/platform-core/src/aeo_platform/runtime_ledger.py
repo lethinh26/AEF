@@ -238,6 +238,7 @@ class PostgresRuntimeLedger:
         reason: RuntimeReason | None,
         http_status: int | None,
         reported_model_digest: str | None,
+        completion_digest: str | None = None,
     ) -> bool:
         """Conservative unmeasured monetary charge, including failed/unknown attempts."""
         grant = access.provider.grant
@@ -260,6 +261,7 @@ class PostgresRuntimeLedger:
             "claim_id": str(started.claim_id),
             "request_digest": started.request_digest,
             "response_digest": response_digest,
+            "completion_digest": completion_digest,
             "reported_model_digest": reported_model_digest,
             "usage": usage.model_dump(mode="json") if usage is not None else None,
             "cost_microusd": actual_cost,

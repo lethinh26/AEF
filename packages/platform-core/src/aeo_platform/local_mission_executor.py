@@ -45,6 +45,7 @@ from aeo_platform.provider_probe import SecretResolver
 from aeo_platform.provider_registry import PostgresProviderRegistry
 from aeo_platform.provider_transport import DNSResolver, ProbeTransport
 from aeo_platform.runtime_authority import TenantProviderBroker
+from aeo_platform.runtime_boundary_custody import RuntimeBoundaryCustody
 from aeo_platform.runtime_ledger import PostgresRuntimeLedger
 from aeo_platform.runtime_protocol import encode_document
 from aeo_platform.runtime_tool_authority import PostgresToolAuthorizationFactory
@@ -254,20 +255,7 @@ class LocalMissionExecutor:
             )
             for test in self.public_tests
         )
-        runtime = NativeRuntime(
-            authority=authority,
-            broker=TenantProviderBroker(authority, self.secrets, self.dns),
-            ledger=ledger,
-            tools=RuntimeToolGateway(
-                RuntimeToolRegistry(workspace_tools(workspace, public_tests=public_tests)),
-                PostgresToolAuthorizationFactory(
-                    self.starter.sessions, require_resource_lease=True
-                ),
-                authority,
-                ledger,
-            ),
-            transport=self.transport,
-        )
+        registry = RuntimeToolRegistry(workspace_tools(workspace, public_tests=public_tests))
         # No oracle or raw CI evidence is included in model context. The only
         # objective is the pinned owner-approved mission, not caller text.
         task = RuntimeTask(
@@ -281,6 +269,23 @@ class LocalMissionExecutor:
                     "max_changed_files": workspace.lease.max_changed_files,
                 }
             ).decode("ascii"),
+        )
+        runtime = NativeRuntime(
+            authority=authority,
+            broker=TenantProviderBroker(authority, self.secrets, self.dns),
+            ledger=ledger,
+            tools=RuntimeToolGateway(
+                registry,
+                PostgresToolAuthorizationFactory(
+                    self.starter.sessions, require_resource_lease=True
+                ),
+                authority,
+                ledger,
+            ),
+            transport=self.transport,
+            boundaries=RuntimeBoundaryCustody(
+                self.custody, self.coordinator, authority, workspace, registry, task
+            ),
         )
         result = await runtime.run(binding, task)
         if result.reason is not RuntimeReason.CANDIDATE:
