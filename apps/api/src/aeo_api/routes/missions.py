@@ -46,6 +46,7 @@ from aeo_platform.missions import (
     transition_mission,
 )
 from aeo_platform.models import Goal, Opportunity, OpportunityEvidence
+from aeo_platform.outcome_observer import OutcomeError, OutcomeErrorCode, read_outcome_summary
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
@@ -604,6 +605,22 @@ async def revise_mission(
             "Idempotency-Replayed": str(result.replayed).lower(),
         },
     )
+
+
+@router.get("/{mission_id}/outcome")
+async def mission_outcome(mission_id: UUID, access: Access, session: Session):
+    actor = _actor(access)
+    try:
+        async with session.begin():
+            await _owned(session, actor, mission_id)
+            summary = await read_outcome_summary(session, actor=actor, mission_id=mission_id)
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+    except MissionError as error:
+        raise _error(error) from None
+    except OutcomeError as error:
+        if error.code in {OutcomeErrorCode.DENIED, OutcomeErrorCode.NOT_FOUND}:
+            raise HTTPException(404, "Mission outcome not found") from None
+        raise HTTPException(409, "Outcome evidence is inconsistent or unavailable") from None
 
 
 @router.get("/{mission_id}/ledger")

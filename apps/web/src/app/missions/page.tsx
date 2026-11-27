@@ -12,6 +12,12 @@ type Mission = {
   state: string; plan_version: number; row_version: number; created_at: string; updated_at: string;
 };
 type Event = { id: string; sequence: number; event_type: string; state: string; reason: string; recorded_at: string; evidence_digest: string; policy_decision_id?: string };
+type OutcomePopulation = { asset_id: string; collected_at: string; covered_since: string; population_digest: string; total: number; successful: number };
+type OutcomeSummary = {
+  status: string; mission_state: string; due_at: string | null; review_by: string | null;
+  baseline: { digest: string; pinned_at: string; window: string; targets: { id: string; target: number; min_samples: number }[]; sources: OutcomePopulation[]; provenance_available_now: boolean } | null;
+  report: { status: "OUTCOME_INCONCLUSIVE"; digest: string; recorded_at: string; reasons: string[]; baseline_provenance_verified: boolean; milestone: { kind: string; recorded_at: string; delivered_artifact_digest: string }; post_sources: OutcomePopulation[] | null; post_provenance_available_now: boolean | null } | null;
+};
 const terminal = new Set(["REJECTED", "TIMED_OUT", "FAILED", "EXPIRED", "COMPLETED_WITHOUT_OUTCOME", "FAILED_DELIVERY", "OUTCOME_VERIFIED", "OUTCOME_INCONCLUSIVE", "OUTCOME_NEGATIVE", "CANCELLED", "CANCEL_REQUESTED", "COMPENSATING"]);
 
 function JsonEditor({ label, help, disabled, action, onSubmit }: { label: string; help: string; disabled: boolean; action: string; onSubmit: (body: unknown) => Promise<boolean> }) {
@@ -31,6 +37,38 @@ function JsonEditor({ label, help, disabled, action, onSubmit }: { label: string
     {error && <p role="alert" className="goal-error">{error}</p>}
     <div className="control-toolbar"><button className="primary-action" disabled={disabled}>{action}</button></div>
   </form>;
+}
+
+function OutcomePopulations({ populations }: { populations: OutcomePopulation[] }) {
+  return <div>{populations.map(source => <details key={source.asset_id} className="goal-history-entry">
+    <summary><strong>{source.successful} / {source.total} successful CI runs</strong><span>{source.total ? `${(100 * source.successful / source.total).toFixed(1)}%` : "No samples"}</span></summary>
+    <dl className="goal-facts"><div className="goal-fact"><dt>Asset</dt><dd><code>{source.asset_id}</code></dd></div><div className="goal-fact"><dt>Collected</dt><dd>{formatTime(source.collected_at)}</dd></div><div className="goal-fact"><dt>Population digest</dt><dd><code>{source.population_digest}</code></dd></div></dl>
+  </details>)}</div>;
+}
+
+function MissionOutcome({ id, revision }: { id: string; revision: number }) {
+  const result = useControlData<OutcomeSummary>(`missions/${encodeURIComponent(id)}/outcome`, revision);
+  const outcome = result?.data;
+  return <section className="goal-panel control-card">
+    <div className="goal-panel-header"><h2>Outcome evidence</h2>{outcome && <span className="goal-status">{outcome.report?.status ?? outcome.status}</span>}</div>
+    <LoadNotice result={result} />
+    {outcome && <><p className="goal-muted">CI telemetry is descriptive, not evidence that the mission caused an improvement. The internal delivery milestone is not an external deployment receipt.</p>
+      {outcome.status === "NOT_REQUIRED" && <p>No outcome measurement was requested.</p>}
+      {outcome.status === "BASELINE_NOT_PINNED" && <p>A complete authorized baseline has not been recorded.</p>}
+      {outcome.baseline && <><h3>Pinned baseline · {outcome.baseline.window}</h3>
+        <p className="goal-muted">Pinned {formatTime(outcome.baseline.pinned_at)} · {outcome.baseline.provenance_available_now ? "Observation metadata available" : "Observation provenance unavailable"}</p>
+        <OutcomePopulations populations={outcome.baseline.sources} />
+        <details className="goal-history-entry"><summary>Baseline digest and metric targets</summary><pre>{JSON.stringify({ digest: outcome.baseline.digest, targets: outcome.baseline.targets }, null, 2)}</pre></details>
+      </>}
+      {outcome.due_at && <p>Window ends {formatTime(outcome.due_at)} · review by {outcome.review_by ? formatTime(outcome.review_by) : "Unavailable"}</p>}
+      {outcome.report && <><h3>Recorded assessment</h3><p className="goal-warning">Inconclusive — this report does not establish goal achievement.</p>
+        <p className="goal-muted">Recorded {formatTime(outcome.report.recorded_at)} · mission ledger: {outcome.mission_state}</p>
+        <ul>{outcome.report.reasons.map(reason => <li key={reason}>{reason.replaceAll("_", " ")}</li>)}</ul>
+        {outcome.report.post_sources ? <><h3>Post-window observations</h3><p className="goal-muted">{outcome.report.post_provenance_available_now ? "Observation metadata available" : "Observation provenance unavailable"}</p><OutcomePopulations populations={outcome.report.post_sources} /></> : <p>No qualifying post-window population was recorded.</p>}
+        <details className="goal-history-entry"><summary>Assessment provenance</summary><pre>{JSON.stringify({ digest: outcome.report.digest, baseline_provenance_verified: outcome.report.baseline_provenance_verified, milestone: outcome.report.milestone }, null, 2)}</pre></details>
+      </>}
+    </>}
+  </section>;
 }
 
 function MissionDetail({ mission, revision, refresh, mutation }: { mission: Mission; revision: number; refresh: () => void; mutation: ReturnType<typeof useControlMutation> }) {
@@ -67,6 +105,7 @@ function MissionDetail({ mission, revision, refresh, mutation }: { mission: Miss
     </section>
     {editing && mission.state === "PROPOSED" && <JsonEditor label="Revise proposal" help="Submit the complete revised specification with the same identity, goal, asset and opportunity. The server enforces version and scope." disabled={disabled} action="Save revision" onSubmit={body => mutation.run({ path: `missions/${id}`, method: "PATCH", body, etag })} />}
     {authorize && mission.state === "PROPOSED" && <JsonEditor label="Evaluate proposed warrant" help="Submit the exact proposed warrant with a pre-provisioned runtime principal, approved policy version and bounded scope. A server-side PDP evaluates it; this is not a start button." disabled={disabled} action="Evaluate eligibility" onSubmit={body => mutation.run({ path: `missions/${id}/authorize`, method: "POST", body, etag })} />}
+    <MissionOutcome id={mission.spec.id} revision={revision} />
     <section className="goal-panel control-card">
       <div className="goal-panel-header"><h2>Mission ledger</h2><button className="secondary-action" onClick={refresh}>Refresh</button></div>
       <LoadNotice result={ledger} />

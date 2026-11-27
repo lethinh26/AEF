@@ -7,6 +7,22 @@ const headers = { Authorization: "Bearer fixture-only", "X-AEO-Tenant": id };
 const origin = "http://localhost:3210";
 const context = (...segments) => ({ params: Promise.resolve({ segments }) });
 
+test("outcome is a read-only authenticated route", async t => {
+  const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.pathname, `/v1/missions/${id}/outcome`);
+    assert.equal(url.search, "");
+    assert.equal(options.method, "GET");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ status: "RECORDED", report: { status: "OUTCOME_INCONCLUSIVE" } });
+  });
+  const path = `${origin}/api/control/missions/${id}/outcome?actor=forged`;
+  const ctx = context("missions", id, "outcome");
+  assert.equal((await GET(new Request(path), ctx)).status, 401);
+  assert.equal((await GET(new Request(path, { headers }), ctx)).status, 200);
+  assert.equal((await POST(new Request(path, { method: "POST", headers, body: "{}" }), ctx)).status, 404);
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
 test("control proxy denies unauthenticated, forged or unrecognized execution endpoints", async t => {
   const upstream = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected"); });
   assert.equal((await GET(new Request(origin + "/api/control/missions"), context("missions"))).status, 401);

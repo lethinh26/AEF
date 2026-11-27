@@ -17,13 +17,17 @@ from uuid import UUID, uuid4
 
 import pytest
 import test_missions_integration
+from aeo_api.auth import AccessContext, get_access_context
+from aeo_api.main import create_app
 from aeo_contracts.ci_metrics import CI_SUCCESS_SOURCE
 from aeo_contracts.goals import GoalSpec
 from aeo_contracts.governance import Principal, PrincipalType, contract_digest
 from aeo_contracts.missions import MissionState
 from aeo_contracts.outcomes import InconclusiveReason, ObservationStatus
+from aeo_platform import missions as mission_service
 from aeo_platform import outcome_observer
 from aeo_platform.ci_metrics import build_ci_snapshot
+from aeo_platform.db import get_session
 from aeo_platform.goal_models import GoalVersion
 from aeo_platform.models import (
     ArtifactMetadata,
@@ -35,6 +39,7 @@ from aeo_platform.models import (
 )
 from aeo_platform.outcome_models import OutcomeBaselineRow, OutcomeReportRow
 from aeo_platform.outcome_observer import OutcomeError, OutcomeErrorCode, OutcomeObserver
+from httpx import ASGITransport, AsyncClient
 from mission_test_fixtures import sample_checkpoint
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError
@@ -505,3 +510,85 @@ async def test_pending_sweep_pages_and_raw_outcome_status_constraint(outcome_fix
     again = await h.observer.sweep(factory)
     assert again.checked == 1 and again.reports == 0
     assert again.failures == sweep.failures
+
+
+async def test_real_outcome_gate_and_read_only_http(outcome_fixture, monkeypatch):
+    h = outcome_fixture
+    actor = Principal(id=h.ledger.owner, tenant_id=h.ledger.tenant, type=PrincipalType.HUMAN_USER)
+    before = datetime.now(UTC) - timedelta(minutes=5)
+    await h.poll(before, runs(before))
+    approved = await h.approve()
+    identity = [AccessContext(actor.tenant_id, actor.id)]
+    app = create_app()
+
+    async def session_dependency():
+        async with h.ledger.sessions() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = session_dependency
+    app.dependency_overrides[get_access_context] = lambda: identity[0]
+    path = f"/v1/missions/{approved.spec.id}/outcome"
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        empty = await client.get(path)
+        assert empty.status_code == 200 and empty.json()["status"] == "BASELINE_NOT_PINNED"
+        assert empty.headers["Cache-Control"] == "no-store"
+        baseline = await h.pin()
+        assert (await client.get(path)).json()["status"] == "WAITING_DELIVERY"
+        pending = await h.deliver_fixture(approved)
+        assert not await h.run(h.observer.finalize_inconclusive, mission_id=pending.spec.id)
+        assert (await client.get(path)).json()["status"] == "WAITING_WINDOW"
+        due = pending.updated_at + timedelta(days=7)
+        post = due + timedelta(minutes=2)
+        await h.poll(post, runs(post, (20, 21), ("success", "success")))
+        now = due + timedelta(minutes=5)
+        clock(monkeypatch, now)
+
+        # Time advancement only; the actual resolver, transition, CAS, and
+        # audit/outbox are production code, not fixture transition gates.
+        async def fixture_clock(session):
+            return now
+
+        monkeypatch.setattr(mission_service, "_clock", fixture_clock)
+        report = (await h.observe()).report
+        body = (await client.get(path)).json()
+        assert body["mission_state"] == "PENDING_OUTCOME"
+        assert body["baseline"]["digest"] == contract_digest(baseline)
+        assert body["report"]["digest"] == contract_digest(report)
+        assert body["report"]["post_sources"][0]["successful"] == 2
+        assert "payload_ref" not in json.dumps(body) and "uplift" not in body
+        assert "observation_id" not in json.dumps(body)
+        assert (await client.post(path, json={"status": "OUTCOME_VERIFIED"})).status_code == 405
+
+        # A different configured observer cannot finalize this receipt.
+        other = Principal(id=uuid4(), tenant_id=actor.tenant_id, type=PrincipalType.SERVICE_WORKER)
+        with pytest.raises(OutcomeError) as denied:
+            await h.run(
+                OutcomeObserver(
+                    authenticated_principal=other, configured_principal=other
+                ).finalize_inconclusive,
+                mission_id=pending.spec.id,
+            )
+        assert denied.value.code is OutcomeErrorCode.DENIED
+        sweep = await h.observer.sweep(h.ledger.sessions, finalize=True)
+        assert sweep.reports == 1 and not sweep.failures
+        current = await h.ledger.current()
+        assert current.state is S.OUTCOME_INCONCLUSIVE
+        events = await h.ledger.events()
+        assert events[-1].evidence_digest == contract_digest(report)
+        assert events[-1].artifact_digest == pending.delivered_artifact_digest
+        assert not await h.run(h.observer.finalize_inconclusive, mission_id=pending.spec.id)
+        assert (await h.observer.sweep(h.ledger.sessions, finalize=True)).checked == 0
+        assert (await client.get(path)).json()["mission_state"] == "OUTCOME_INCONCLUSIVE"
+        assert await h.count(OutcomeReportRow) == 1
+
+        identity[0] = AccessContext(uuid4(), actor.id)
+        assert (await client.get(path)).status_code == 404
+        identity[0] = AccessContext(actor.tenant_id, uuid4())
+        assert (await client.get(path)).status_code == 404
+        identity[0] = AccessContext(actor.tenant_id, actor.id)
+        async with h.ledger.sessions.begin() as session:
+            await session.execute(
+                text("DELETE FROM identity.asset_acl WHERE tenant_id=:tenant"),
+                {"tenant": actor.tenant_id},
+            )
+        assert (await client.get(path)).status_code == 404

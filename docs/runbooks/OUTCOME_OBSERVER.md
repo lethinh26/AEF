@@ -3,8 +3,9 @@
 ## What this slice records
 
 The outcome registry persists an immutable, version-bound baseline and an immutable
-`OUTCOME_INCONCLUSIVE` record. It never grants execution, updates mission state,
-sets goal achievement, measures uplift, or issues a trusted lifecycle gate.
+`OUTCOME_INCONCLUSIVE` record. Its installed observer can close only the
+inconclusive outcome lifecycle gate; it never grants execution, sets goal
+achievement, or measures uplift.
 
 The only supported source is `github://actions/run-success-rate`: distinct
 completed latest attempts of workflow runs created within each repository's
@@ -62,7 +63,7 @@ progress = await observer.observe(session, mission_id=mission_id)
 # WAITING_DELIVERY, WAITING_WINDOW, WAITING_EVIDENCE, or RECORDED.
 
 # Periodic independent observer, bounded by tenant and keyset cursor:
-page = await observer.sweep(session_factory, limit=25, after=cursor)
+page = await observer.sweep(session_factory, limit=25, after=cursor, finalize=True)
 # Continue from page.next_cursor; restart a scan after the final page.
 # Domain failures are explicit; infrastructure failures propagate.
 ```
@@ -73,9 +74,21 @@ installed identity, never a method parameter. A missing prospective pin is
 reported as `outcome_baseline_missing`; retroactive pins are denied. Repeated
 or concurrent operations return existing immutable records, not duplicate
 outcomes. No externally visible role assignment or automated execution start is
-introduced here. The process wiring/authenticated principal provisioning, pre-execution
-pin trigger, periodic scheduling and operator presentation are integration work
-outside this slice.
+introduced here. The opt-in installed mission worker pins the baseline before
+execution and sweeps with `finalize=True`. The observer rechecks the immutable
+report, original delivery milestone, exact author and audit receipt before
+committing the CAS transition from PENDING_OUTCOME to OUTCOME_INCONCLUSIVE
+with the report digest. Report-only callers may continue using `observe` or
+`sweep` with the default `finalize=False`. A different observer identity
+cannot adopt a recorded receipt. This logical worker identity is configured
+locally; independently authenticated production processes remain unproven.
+
+The read-only `GET /v1/missions/{id}/outcome` route and Mission Control panel
+present historical CI counts, measurement targets, window, reason codes and
+digests, not raw evidence or causal improvement. Each read requires current
+goal ownership, membership, mission scope and every pinned charter asset's
+read ACL. The endpoint is uncached, rejects outcome mutations and checks
+current observation metadata availability separately from recorded evidence.
 
 ## Storage and acceptance
 
@@ -99,7 +112,12 @@ PostgreSQL transactions and constraints and the production CI snapshot builder
 with controlled payload bytes. Existing mission lifecycle fixtures simulate
 the internal ledger milestone; the observer's test clock advances through the
 window without waiting for days. No external GitHub, S3, merge, deployment,
-or causal experiment is executed in this suite.
+or causal experiment is executed in this suite. The nine-test PostgreSQL
+suite includes the actual observer-backed inconclusive transition, audit/outbox
+binding, idempotency, read-only ASGI endpoint, wrong observer rejection,
+tenant/owner isolation and revoked ACL denial. Time is advanced only in the
+test. The delivery milestone is still a fixture ledger milestone, not an
+external deployment. Six control-proxy tests, web typecheck, lint and build pass.
 
 ## Limitations
 

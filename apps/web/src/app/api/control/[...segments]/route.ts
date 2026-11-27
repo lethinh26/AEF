@@ -21,7 +21,7 @@ function allowed(method: string, segments: string[]) {
   if (methods.some(([verb, path]) => verb === method && path.test(segments.join("/")))) return true;
   if (root === "missions" && uuid.test(id ?? "") && segments.length === 2) return method === "GET" || method === "PATCH";
   if (root === "missions" && uuid.test(id ?? "") && segments.length === 3) {
-    return (method === "GET" && action === "ledger") || (method === "POST" && ["authorize", "cancel"].includes(action));
+    return (method === "GET" && ["ledger", "outcome"].includes(action)) || (method === "POST" && ["authorize", "cancel"].includes(action));
   }
   if (root === "approvals" && uuid.test(id ?? "") && segments.length === 3) return method === "POST" && action === "decide";
   if (root === "providers" && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(id ?? "")) {

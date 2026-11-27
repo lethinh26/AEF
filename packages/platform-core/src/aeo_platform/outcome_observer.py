@@ -1,4 +1,4 @@
-"""Independent CI observer. No execution, deployment, model or gate authority.
+"""Independent CI observer; only the inconclusive outcome gate is supported.
 
 An installation binds an authenticated service-worker principal to its configured
 observer principal. The interface accepts mission IDs only, never tenant IDs,
@@ -8,7 +8,7 @@ timestamps, evidence, outcomes, or causal claims from an API/model.
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from aeo_contracts.ci_metrics import CI_SUCCESS_SOURCE, MAX_POPULATION, WINDOWS, CISnapshot
 from aeo_contracts.goals import GoalSpec
@@ -18,7 +18,14 @@ from aeo_contracts.governance import (
     contract_digest,
     digest_tool_arguments,
 )
-from aeo_contracts.missions import MissionState
+from aeo_contracts.missions import (
+    GateCheck,
+    MissionOperation,
+    MissionReason,
+    MissionState,
+    TransitionCommand,
+    TrustedGateFacts,
+)
 from aeo_contracts.outcomes import (
     DeliveryMilestone,
     InconclusiveReason,
@@ -36,8 +43,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aeo_platform.authority import active_member_role, database_clock, require_transaction
 from aeo_platform.goal_models import GoalVersion
 from aeo_platform.goals import GoalError, GoalPrincipal, _resolve_scope
+from aeo_platform.mission_lifecycle import MissionError
 from aeo_platform.mission_models import Mission, MissionEvent
-from aeo_platform.missions import get_mission
+from aeo_platform.missions import get_mission, transition_mission
 from aeo_platform.models import (
     ArtifactMetadata,
     AuditEvent,
@@ -324,20 +332,11 @@ async def _milestone(session, mission, baseline):
     )
 
 
-class OutcomeObserver:
-    """Install only in an independent, trusted observer process.
+class _OutcomeScope:
+    """Shared transaction-scoped read boundary; no mutation authority."""
 
-    Authentication and configured principal come from the installation, never
-    an API payload. Even this role cannot certify deployment or transition a
-    mission. No wildcard tenant identity or default observer is provided.
-    """
-
-    def __init__(self, *, authenticated_principal: Principal, configured_principal: Principal):
-        actor = Principal.model_validate(authenticated_principal.model_dump(mode="python"))
-        configured = Principal.model_validate(configured_principal.model_dump(mode="python"))
-        if actor != configured or actor.type is not PrincipalType.SERVICE_WORKER:
-            _fail(OutcomeErrorCode.DENIED)
-        self._actor = actor
+    def __init__(self, actor: Principal):
+        self._actor = Principal.model_validate(actor.model_dump(mode="python"))
 
     async def _scope(self, session, mission_id):
         require_transaction(session)
@@ -357,18 +356,22 @@ class OutcomeObserver:
             select(Mission)
             .where(Mission.tenant_id == tenant, Mission.id == mission_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         if row is None:
             _fail(OutcomeErrorCode.NOT_FOUND)
         mission = await get_mission(session, tenant_id=tenant, mission_id=mission_id)
         if mission is None:
             _fail(OutcomeErrorCode.INCONSISTENT)
-        if mission.warrant and mission.warrant.principal.id == self._actor.id:
+        if self._actor.type is not PrincipalType.HUMAN_USER and (
+            mission.warrant and mission.warrant.principal.id == self._actor.id
+        ):
             _fail(OutcomeErrorCode.DENIED)
         goal = await session.scalar(
             select(Goal)
             .where(Goal.tenant_id == tenant, Goal.id == mission.spec.goal_id)
             .with_for_update(read=True)
+            .execution_options(populate_existing=True)
         )
         charter = await session.scalar(
             select(GoalVersion).where(
@@ -379,10 +382,14 @@ class OutcomeObserver:
         )
         if goal is None or charter is None:
             _fail(OutcomeErrorCode.INCONSISTENT)
-        if (
-            goal.owner_id == self._actor.id
-            or await active_member_role(session, tenant, goal.owner_id) is None
+        if self._actor.type is PrincipalType.HUMAN_USER:
+            if goal.owner_id != self._actor.id:
+                _fail(OutcomeErrorCode.DENIED)
+        elif (
+            self._actor.type is not PrincipalType.SERVICE_WORKER or goal.owner_id == self._actor.id
         ):
+            _fail(OutcomeErrorCode.DENIED)
+        if await active_member_role(session, tenant, goal.owner_id) is None:
             _fail(OutcomeErrorCode.DENIED)
         try:
             raw = GoalSpec.model_validate(charter.spec)
@@ -433,6 +440,98 @@ class OutcomeObserver:
             _fail(OutcomeErrorCode.INCONSISTENT)
         return baseline
 
+    async def _bound_baseline(self, session, mission, spec):
+        baseline = await self._baseline(session, mission)
+        if baseline is not None and (
+            baseline.goal_spec_digest != contract_digest(spec)
+            or {str(source.asset_id) for source in baseline.sources} != set(spec.asset_scope)
+        ):
+            _fail(OutcomeErrorCode.INCONSISTENT)
+        return baseline
+
+    async def _recorded_report(self, session, mission, baseline, milestone):
+        row = await session.get(
+            OutcomeReportRow, (baseline.tenant_id, baseline.mission_id, baseline.plan_version)
+        )
+        if row is None:
+            return None
+        report = _load_document(row, "report", OutcomeReport)
+        due = milestone.recorded_at + timedelta(days=WINDOWS[baseline.window])
+        if (
+            report.baseline_digest != contract_digest(baseline)
+            or report.milestone != milestone
+            or row.delivery_event_id != milestone.event_id
+            or row.recorded_at != report.recorded_at
+            or report.window != baseline.window
+            or report.due_at != due
+            or report.review_by != due + timedelta(hours=baseline.review_grace_hours)
+            or (
+                report.post_sources is not None
+                and _scope_identity(report.post_sources) != _scope_identity(baseline.sources)
+            )
+        ):
+            _fail(OutcomeErrorCode.INCONSISTENT)
+        receipts = tuple(
+            await session.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.tenant_id == baseline.tenant_id,
+                    AuditEvent.actor == f"service_worker:{report.observer.id}",
+                    AuditEvent.action == "outcome.observation.recorded",
+                    AuditEvent.resource_type == "mission",
+                    AuditEvent.resource_id == str(baseline.mission_id),
+                    AuditEvent.correlation_id == baseline.mission_id,
+                    AuditEvent.outcome == "recorded",
+                    AuditEvent.created_at == report.recorded_at,
+                )
+                .limit(2)
+            )
+        )
+        digest = contract_digest(report)
+        if (
+            len(receipts) != 1
+            or receipts[0].details
+            != {
+                "plan_version": baseline.plan_version,
+                "digest": digest,
+            }
+            or await database_clock(session) < report.recorded_at
+        ):
+            _fail(OutcomeErrorCode.INCONSISTENT)
+        if mission.state is S.OUTCOME_INCONCLUSIVE:
+            event = await session.scalar(
+                select(MissionEvent).where(
+                    MissionEvent.tenant_id == baseline.tenant_id,
+                    MissionEvent.mission_id == baseline.mission_id,
+                    MissionEvent.plan_version == baseline.plan_version,
+                    MissionEvent.sequence == mission.row_version,
+                    MissionEvent.previous_state == S.PENDING_OUTCOME,
+                    MissionEvent.state == S.OUTCOME_INCONCLUSIVE,
+                    MissionEvent.evidence_digest == digest,
+                    MissionEvent.artifact_digest == milestone.delivered_artifact_digest,
+                    MissionEvent.actor_id == report.observer.id,
+                    MissionEvent.actor_type == PrincipalType.SERVICE_WORKER,
+                )
+            )
+            if event is None:
+                _fail(OutcomeErrorCode.INCONSISTENT)
+        return report
+
+
+class OutcomeObserver(_OutcomeScope):
+    """Installed observer: may record telemetry and close an inconclusive outcome.
+
+    Never certifies deployment, causal improvement, success, or safe stop.
+    Authentication and configured identity must come from the installation.
+    """
+
+    def __init__(self, *, authenticated_principal: Principal, configured_principal: Principal):
+        actor = Principal.model_validate(authenticated_principal.model_dump(mode="python"))
+        configured = Principal.model_validate(configured_principal.model_dump(mode="python"))
+        if actor != configured or actor.type is not PrincipalType.SERVICE_WORKER:
+            _fail(OutcomeErrorCode.DENIED)
+        super().__init__(actor)
+
     async def _audit(self, session, mission, action, digest, now):
         session.add(
             AuditEvent(
@@ -455,10 +554,8 @@ class OutcomeObserver:
         require_transaction(session)
         async with session.begin_nested():
             mission, goal, spec = await self._scope(session, mission_id)
-            prior = await self._baseline(session, mission)
+            prior = await self._bound_baseline(session, mission, spec)
             if prior is not None:
-                if prior.goal_spec_digest != contract_digest(spec):
-                    _fail(OutcomeErrorCode.INCONSISTENT)
                 return prior
             if (
                 mission.state not in _PRE_EXECUTION
@@ -525,17 +622,15 @@ class OutcomeObserver:
     async def observe(self, session: AsyncSession, *, mission_id: UUID) -> ObservationProgress:
         """Only after the ledger milestone and full post window; immutable, idempotent.
 
-        A missing deployment receipt is explicit. No gate resolver or mission
-        lifecycle mutation exists here. No effect size or uplift is computed.
+        A missing deployment receipt is explicit. Recording a report alone
+        never changes mission state. No effect size or uplift is computed.
         """
         require_transaction(session)
         async with session.begin_nested():
             mission, goal, spec = await self._scope(session, mission_id)
-            baseline = await self._baseline(session, mission)
+            baseline = await self._bound_baseline(session, mission, spec)
             if baseline is None:
                 _fail(OutcomeErrorCode.BASELINE_MISSING)
-            if baseline.goal_spec_digest != contract_digest(spec):
-                _fail(OutcomeErrorCode.INCONSISTENT)
             if mission.state in _PRE_EXECUTION or mission.state in {
                 S.EXECUTING,
                 S.VERIFYING,
@@ -552,20 +647,8 @@ class OutcomeObserver:
             milestone = await _milestone(session, mission, baseline)
             due = milestone.recorded_at + timedelta(days=WINDOWS[baseline.window])
             deadline = due + timedelta(hours=baseline.review_grace_hours)
-            row = await session.get(
-                OutcomeReportRow, (baseline.tenant_id, mission_id, baseline.plan_version)
-            )
-            if row is not None:
-                report = _load_document(row, "report", OutcomeReport)
-                if (
-                    report.baseline_digest != contract_digest(baseline)
-                    or report.milestone != milestone
-                    or row.delivery_event_id != milestone.event_id
-                    or row.recorded_at != report.recorded_at
-                    or report.due_at != due
-                    or report.review_by != deadline
-                ):
-                    _fail(OutcomeErrorCode.INCONSISTENT)
+            report = await self._recorded_report(session, mission, baseline, milestone)
+            if report is not None:
                 return ObservationProgress(
                     status=P.RECORDED, due_at=due, review_by=deadline, report=report
                 )
@@ -649,12 +732,78 @@ class OutcomeObserver:
                 status=P.RECORDED, due_at=due, review_by=deadline, report=report
             )
 
+    async def finalize_inconclusive(self, session: AsyncSession, *, mission_id: UUID) -> bool:
+        """Only close the negative epistemic gate, from an actual observer receipt.
+
+        Return false if still pending without a report or already finalized.
+        No request-supplied report or gate facts are accepted.
+        """
+        require_transaction(session)
+        async with session.begin_nested():
+            mission, _, spec = await self._scope(session, mission_id)
+            if mission.state not in {S.PENDING_OUTCOME, S.OUTCOME_INCONCLUSIVE}:
+                _fail(OutcomeErrorCode.INVALID_STATE)
+            baseline = await self._bound_baseline(session, mission, spec)
+            if baseline is None:
+                _fail(OutcomeErrorCode.BASELINE_MISSING)
+            milestone = await _milestone(session, mission, baseline)
+            report = await self._recorded_report(session, mission, baseline, milestone)
+            if report is None:
+                if mission.state is S.OUTCOME_INCONCLUSIVE:
+                    _fail(OutcomeErrorCode.INCONSISTENT)
+                return False
+            digest = contract_digest(report)
+            if report.observer != self._actor:
+                _fail(OutcomeErrorCode.DENIED)
+            if mission.state is S.OUTCOME_INCONCLUSIVE:
+                return False
+            actor = self._actor
+
+            class InconclusiveGate:
+                async def resolve(self, session, *, context, mission, command):
+                    if (
+                        context.operation is not MissionOperation.TRANSITION
+                        or context.actor != actor
+                        or context.mission_id != mission_id
+                        or context.current_state is not S.PENDING_OUTCOME
+                        or context.target_state is not S.OUTCOME_INCONCLUSIVE
+                        or context.plan_version != baseline.plan_version
+                        or context.spec_digest != baseline.mission_spec_digest
+                        or mission.delivered_artifact_digest != milestone.delivered_artifact_digest
+                    ):
+                        return None
+                    observed = await database_clock(session)
+                    return TrustedGateFacts(
+                        gate_id=uuid4(),
+                        context_digest=context.digest,
+                        observed_at=observed,
+                        expires_at=observed + timedelta(seconds=30),
+                        checks=(GateCheck.ACTOR_AUTHORIZED, GateCheck.OUTCOME_INCONCLUSIVE),
+                        evidence_digest=digest,
+                        artifact_digest=milestone.delivered_artifact_digest,
+                    )
+
+            await transition_mission(
+                session,
+                actor=actor,
+                mission_id=mission_id,
+                command=TransitionCommand(
+                    operation_id=uuid5(mission_id, f"outcome-inconclusive:{digest}"),
+                    expected_row_version=mission.row_version,
+                    target=S.OUTCOME_INCONCLUSIVE,
+                    reason=MissionReason.NO_OUTCOME_MEASUREMENT,
+                ),
+                resolver=InconclusiveGate(),
+            )
+            return True
+
     async def sweep(
         self,
         factory: async_sessionmaker[AsyncSession],
         *,
         after: UUID | None = None,
         limit: int = 25,
+        finalize: bool = False,
     ) -> OutcomeSweep:
         """Scan a bounded tenant page of still-pending missions.
 
@@ -679,9 +828,10 @@ class OutcomeObserver:
                 .where(
                     Mission.tenant_id == tenant,
                     Mission.state == S.PENDING_OUTCOME,
-                    OutcomeReportRow.mission_id.is_(None),
                 )
             )
+            if not finalize:
+                query = query.where(OutcomeReportRow.mission_id.is_(None))
             if after is not None:
                 query = query.where(Mission.id > after)
             ids = tuple(await session.scalars(query.order_by(Mission.id).limit(limit + 1)))
@@ -692,6 +842,8 @@ class OutcomeObserver:
             try:
                 async with factory.begin() as session:
                     progress = await self.observe(session, mission_id=mission_id)
+                    if finalize and progress.status is P.RECORDED:
+                        await self.finalize_inconclusive(session, mission_id=mission_id)
                 if progress.status is P.RECORDED:
                     reports += 1
                 elif progress.status is P.WAITING_WINDOW:
@@ -702,6 +854,8 @@ class OutcomeObserver:
                     failures.append((mission_id, OutcomeErrorCode.INVALID_STATE))
             except OutcomeError as error:
                 failures.append((mission_id, error.code))
+            except MissionError:
+                failures.append((mission_id, OutcomeErrorCode.INVALID_STATE))
         return OutcomeSweep(
             next_cursor=ids[limit - 1] if len(ids) > limit else None,
             checked=checked,
@@ -710,3 +864,104 @@ class OutcomeObserver:
             waiting_evidence=waiting_evidence,
             failures=tuple(failures),
         )
+
+
+async def read_outcome_summary(
+    session: AsyncSession, *, actor: Principal, mission_id: UUID
+) -> dict:
+    """Owner-only historical summaries; no evidence bodies or worker authority.
+
+    Recheck every asset of the immutable charter, including assets other than
+    the mission target. A report is not a cached authorization decision.
+    """
+    if actor.type is not PrincipalType.HUMAN_USER:
+        _fail(OutcomeErrorCode.DENIED)
+    scope = _OutcomeScope(actor)
+    mission, _, spec = await scope._scope(session, mission_id)
+    baseline = await scope._bound_baseline(session, mission, spec)
+    result = {
+        "mission_id": str(mission_id),
+        "plan_version": mission.current_plan_version,
+        "mission_state": mission.state.value,
+        "status": "NOT_REQUIRED"
+        if mission.spec.outcome_measurement is None
+        else "BASELINE_NOT_PINNED",
+        "baseline": None,
+        "report": None,
+        "due_at": None,
+        "review_by": None,
+    }
+    if baseline is None:
+        return result
+    if mission.spec.outcome_measurement is None:
+        _fail(OutcomeErrorCode.INCONSISTENT)
+
+    def counts(sources):
+        return [
+            {
+                "asset_id": str(source.asset_id),
+                "collected_at": source.collected_at.isoformat(),
+                "covered_since": source.covered_since.isoformat(),
+                "population_digest": source.population_digest,
+                "total": source.total,
+                "successful": source.successful,
+            }
+            for source in sources
+        ]
+
+    result["baseline"] = {
+        "digest": contract_digest(baseline),
+        "pinned_at": baseline.pinned_at.isoformat(),
+        "window": baseline.window,
+        "targets": [target.model_dump(mode="json") for target in baseline.targets],
+        "sources": counts(baseline.sources),
+        "provenance_available_now": await _provenance(session, baseline.tenant_id, baseline.sources)
+        is not None,
+    }
+    if mission.state not in {S.PENDING_OUTCOME, S.OUTCOME_INCONCLUSIVE}:
+        result["status"] = (
+            "WAITING_DELIVERY"
+            if mission.state
+            in _PRE_EXECUTION
+            | {
+                S.EXECUTING,
+                S.VERIFYING,
+                S.REPAIRING,
+                S.READY_TO_DELIVER,
+                S.WAITING_APPROVAL,
+                S.DELIVERING,
+                S.BLOCKED,
+                S.WAITING_INPUT,
+            }
+            else "NOT_OBSERVABLE"
+        )
+        return result
+    milestone = await _milestone(session, mission, baseline)
+    due = milestone.recorded_at + timedelta(days=WINDOWS[baseline.window])
+    result["due_at"] = due.isoformat()
+    result["review_by"] = (due + timedelta(hours=baseline.review_grace_hours)).isoformat()
+    report = await scope._recorded_report(session, mission, baseline, milestone)
+    if report is None:
+        if mission.state is S.OUTCOME_INCONCLUSIVE:
+            _fail(OutcomeErrorCode.INCONSISTENT)
+        result["status"] = (
+            "WAITING_WINDOW" if await database_clock(session) < due else "WAITING_EVIDENCE"
+        )
+        return result
+    result["status"] = "RECORDED"
+    result["report"] = {
+        "status": report.status,
+        "digest": contract_digest(report),
+        "recorded_at": report.recorded_at.isoformat(),
+        "reasons": [reason.value for reason in report.reasons],
+        "baseline_provenance_verified": report.baseline_provenance_verified,
+        "milestone": report.milestone.model_dump(mode="json"),
+        "post_sources": counts(report.post_sources) if report.post_sources is not None else None,
+        "post_provenance_available_now": await _provenance(
+            session, baseline.tenant_id, report.post_sources
+        )
+        is not None
+        if report.post_sources is not None
+        else None,
+    }
+    return result

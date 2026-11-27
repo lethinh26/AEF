@@ -145,7 +145,9 @@ class InstalledMissionWorker:
                             reconciliation_required=expired,
                         )
                     if self.observer is not None:
-                        sweep = await self.observer.sweep(sessions, after=outcome_cursor)
+                        sweep = await self.observer.sweep(
+                            sessions, after=outcome_cursor, finalize=True
+                        )
                         outcome_cursor = sweep.next_cursor
                         logger.info(
                             "mission_outcome_sweep",
