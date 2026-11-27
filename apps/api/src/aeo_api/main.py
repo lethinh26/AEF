@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from aeo_api.routes.goals import router as goals_router
 from aeo_api.routes.health import router as health_router
+from aeo_api.routes.missions import router as missions_router
 from aeo_api.routes.opportunities import router as opportunities_router
 from aeo_api.routes.overview import router as overview_router
 from aeo_api.routes.sources import router as sources_router
@@ -43,6 +44,7 @@ def create_app() -> FastAPI:
     application.include_router(opportunities_router)
     application.include_router(world_router)
     application.include_router(goals_router)
+    application.include_router(missions_router)
     return application
 
 
