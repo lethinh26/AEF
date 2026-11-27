@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     oidc_client_id: str | None = None
     oidc_client_secret: SecretStr | None = None
     oidc_audience: str | None = None
+    # Optional flat filename mounted under /run/secrets, never a client path.
+    provider_manifest_name: str | None = None
 
     @property
     def github_token_value(self) -> str | None:

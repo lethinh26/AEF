@@ -10,10 +10,11 @@ const methods = [
   ["GET", /^approvals$/], ["GET", /^audit$/],
   ["GET", /^governance$/], ["PUT", /^governance\/policy$/],
   ["POST", /^governance\/controls$/],
+  ["GET", /^providers$/], ["POST", /^providers$/], ["POST", /^providers\/test$/],
 ] as const;
 
 function allowed(method: string, segments: string[]) {
-  if (segments.length > 4 || !segments.every(segment => /^[a-z0-9-]+$/i.test(segment))) return false;
+  if (segments.length > 4 || !segments.every(segment => /^[a-z0-9][a-z0-9_.-]*$/i.test(segment))) return false;
   const [root, id, action, extra] = segments;
   if (methods.some(([verb, path]) => verb === method && path.test(segments.join("/")))) return true;
   if (root === "missions" && uuid.test(id ?? "") && segments.length === 2) return method === "GET" || method === "PATCH";
@@ -21,6 +22,10 @@ function allowed(method: string, segments: string[]) {
     return (method === "GET" && action === "ledger") || (method === "POST" && ["authorize", "cancel"].includes(action));
   }
   if (root === "approvals" && uuid.test(id ?? "") && segments.length === 3) return method === "POST" && action === "decide";
+  if (root === "providers" && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(id ?? "")) {
+    if (segments.length === 2) return method === "GET" || method === "PATCH";
+    if (segments.length === 3) return method === "POST" && ["grants", "revoke"].includes(action);
+  }
   return root === "governance" && id === "controls" && uuid.test(action ?? "") && extra === "clear"
     && segments.length === 4 && method === "POST";
 }
