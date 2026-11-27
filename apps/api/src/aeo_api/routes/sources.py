@@ -5,8 +5,9 @@ from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+from aeo_contracts.redaction import safe_github_evidence_url
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID, ensure_configured_github_sources
-from aeo_platform.config import get_settings
+from aeo_platform.config import get_settings, runtime_redactor
 from aeo_platform.db import get_session
 from aeo_platform.idempotency import (
     IdempotencyConflict,
@@ -178,6 +179,7 @@ async def list_observations(
 
     rows = await session.execute(statement)
     observations = []
+    redactor = runtime_redactor()
     for observation, asset in rows:
         observations.append(
             {
@@ -185,9 +187,9 @@ async def list_observations(
                 "source": asset.name if asset else observation.source_key,
                 "source_key": observation.source_key,
                 "event_type": observation.event_type,
-                "title": observation.title or observation.event_type,
-                "summary": observation.summary or "",
-                "external_url": observation.external_url,
+                "title": redactor.text(observation.title or observation.event_type),
+                "summary": redactor.text(observation.summary or ""),
+                "external_url": safe_github_evidence_url(observation.external_url, redactor),
                 "occurred_at": observation.occurred_at,
                 "observed_at": observation.observed_at,
                 "payload_ref": observation.payload_ref,
@@ -233,16 +235,24 @@ async def get_observation(
         raise HTTPException(
             status_code=503, detail="Observation artifact is not valid JSON"
         ) from error
+    redactor = runtime_redactor()
+    try:
+        safe_payload = redactor.document(payload)
+        if isinstance(safe_payload, dict) and "html_url" in safe_payload:
+            safe_payload["html_url"] = safe_github_evidence_url(payload.get("html_url"), redactor)
+    except ValueError as error:
+        raise HTTPException(status_code=503, detail="Observation payload cannot be safely displayed") from error
     return {
         "id": str(observation.id),
         "source_key": observation.source_key,
         "event_type": observation.event_type,
-        "title": observation.title,
-        "summary": observation.summary,
-        "external_url": observation.external_url,
+        "title": redactor.text(observation.title or ""),
+        "summary": redactor.text(observation.summary or ""),
+        "external_url": safe_github_evidence_url(observation.external_url, redactor),
         "occurred_at": observation.occurred_at,
         "observed_at": observation.observed_at,
         "payload_digest": observation.payload_digest,
         "classification": observation.classification,
-        "payload": payload,
+        "payload": safe_payload,
+        "payload_redacted": safe_payload != payload,
     }

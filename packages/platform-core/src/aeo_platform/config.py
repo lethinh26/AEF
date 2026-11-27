@@ -1,5 +1,7 @@
 from functools import lru_cache
+from urllib.parse import quote, unquote, urlsplit
 
+from aeo_contracts.redaction import Redactor
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -36,3 +38,16 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+def runtime_redactor(settings: Settings | None = None) -> Redactor:
+    """Use configured secret values internally without exposing them in diagnostics."""
+    settings = settings or get_settings()
+    db_password = urlsplit(settings.database_url).password
+    values = (
+        settings.github_token_value,
+        settings.s3_secret_key,
+        unquote(db_password) if db_password else None,
+    )
+    variants = {variant for value in values if value for variant in (value, quote(value, safe=""))}
+    return Redactor(tuple(variants))

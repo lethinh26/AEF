@@ -55,11 +55,15 @@ name = "aeo-github-connector"
 version = "0.1.0"
 source = { editable = "packages/github-connector" }
 dependencies = [
+    { name = "aeo-domain-contracts" },
     { name = "httpx" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = ">=0.28,<1" }]
+requires-dist = [
+    { name = "aeo-domain-contracts", editable = "packages/domain-contracts" },
+    { name = "httpx", specifier = ">=0.28,<1" },
+]
 
 [[package]]
 name = "aeo-platform-core"

@@ -180,6 +180,37 @@ async def test_observation_payload_is_returned_only_after_digest_verification(mo
     result = await get_observation(observation.id, DummySession())
 
     assert result["payload"] == {"kind": "commit", "sha": "abc123"}
+    assert result["payload_redacted"] is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_observation_is_redacted_after_digest_verification(monkeypatch) -> None:
+    payload_bytes = b'{"kind":"commit","password":"fixture-legacy-value","html_url":"https://github.com/example/project?token=fixture-query"}'
+    observation = SimpleNamespace(
+        id=uuid4(), tenant_id=uuid4(), source_key="github:example/project",
+        event_type="github.commit.observed", title="Commit observed",
+        summary="Authorization: Bearer fixture-legacy-summary",
+        external_url="https://github.com/example/project?token=fixture-query",
+        occurred_at=None, observed_at=None, payload_ref="artifact://fixture.json",
+        payload_digest=f"sha256:{hashlib.sha256(payload_bytes).hexdigest()}", classification="public",
+    )
+
+    class DummySession:
+        async def scalar(self, _statement):
+            return observation
+
+    class DummyArtifactStore:
+        async def get_bytes(self, _key):
+            return payload_bytes
+
+    monkeypatch.setattr("aeo_api.routes.sources.ArtifactStore", DummyArtifactStore)
+    result = await get_observation(observation.id, DummySession())
+    assert result["payload_redacted"] is True
+    assert result["payload"]["password"] == "[REDACTED]"
+    assert result["payload"]["html_url"] == "https://github.com/example/project"
+    assert result["external_url"] == "https://github.com/example/project"
+    assert "fixture-legacy-summary" not in result["summary"]
+    assert result["payload_digest"] == observation.payload_digest
 
 
 @pytest.mark.asyncio

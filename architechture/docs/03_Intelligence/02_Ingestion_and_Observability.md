@@ -62,6 +62,8 @@ Theo dõi: availability của source, lag p50/p95, event loss estimate, duplicat
 - Data retention theo tenant/purpose; quá hạn phải xóa bản gốc và index liên quan.
 - Model provider policy về nơi lưu và dùng dữ liệu là **điều kiện hợp đồng** cần kiểm tra, không suy đoán từ chuẩn API.
 
+**Implementation evidence (2026-11-27):** GitHub text normalization and the worker's central ingress pass share `aeo_contracts.redaction`. Before artifact hashing, recursively sanitize metadata and known configured secret values; reject a sensitive source event identity instead of changing dedup semantics. Evidence URLs discard query/fragment and reject credentials or suspicious paths. Structured logs redact nested values and rendered exceptions; existing stdlib handlers redact their formatted output. The observation detail endpoint verifies the original digest before providing a redacted preview and sets `payload_redacted` if the preview differs from the stored artifact. Local regression: `uv run --no-sync pytest -q packages/domain-contracts/tests/test_redaction.py packages/platform-core/tests/test_logging.py packages/github-connector/tests/test_normalize.py apps/api/tests/test_sources.py apps/worker/tests/test_github_sync.py` (38 passed). These controls are best-effort, not a proof that arbitrary secrets cannot leak; historical objects are unchanged, real CI logs are not ingested yet, and model egress remains disabled pending a dedicated authorization/scanning boundary.
+
 ## 7. Các tín hiệu chủ động hữu ích
 
 - CI flakiness: cùng commit, nhiều lần chạy khác kết quả; không mặc định lỗi code.

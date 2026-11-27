@@ -1,4 +1,12 @@
-from aeo_github.normalize import normalize_issue, normalize_workflow_run, sanitize_text
+import pytest
+from aeo_contracts.redaction import Redactor
+from aeo_github.normalize import (
+    normalize_issue,
+    normalize_repository,
+    normalize_workflow_run,
+    redact_observation,
+    sanitize_text,
+)
 
 
 def test_issue_normalization_redacts_secrets_and_personal_email() -> None:
@@ -77,3 +85,34 @@ def test_text_redactor_handles_github_tokens_and_bearer_values() -> None:
     assert "ghp_" not in redacted
     assert "abcdefghijklmnopqrstuvwxyz" not in redacted
     assert "sk-123456789012345678901234" not in redacted
+
+
+def test_central_ingress_redacts_metadata_and_drops_url_queries():
+    record = normalize_repository({
+        "id": 123,
+        "full_name": "owner/repo",
+        "default_branch": "fixture-opaque",
+        "language": "Python",
+        "html_url": "https://github.com/owner/repo?token=fixture-query#fixture-fragment",
+    })
+    clean = redact_observation(record, Redactor(("fixture-opaque",)))
+    assert clean.payload["default_branch"] == "[REDACTED]"
+    assert "fixture-opaque" not in clean.summary
+    assert clean.external_url == "https://github.com/owner/repo"
+    assert clean.payload["html_url"] == clean.external_url
+
+
+def test_central_ingress_rejects_secret_in_event_identity():
+    record = normalize_repository({"id": "fixture-opaque"})
+    with pytest.raises(ValueError, match="Sensitive source event identity"):
+        redact_observation(record, Redactor(("fixture-opaque",)))
+
+
+@pytest.mark.parametrize("url", [
+    "https://user:fixture-password@github.com/owner/repo",
+    "https://github.com:8443/owner/repo",
+    "https://github.com/owner/fixture%2Dopaque",
+])
+def test_central_ingress_rejects_unsafe_url(url):
+    record = normalize_repository({"id": 123, "html_url": url})
+    assert redact_observation(record, Redactor(("fixture-opaque",))).external_url is None

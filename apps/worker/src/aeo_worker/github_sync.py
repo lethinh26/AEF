@@ -8,8 +8,8 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 import structlog
 from aeo_contracts.events import EventEnvelope
 from aeo_github import GitHubAPIError, GitHubClient, collect_repository_snapshot
-from aeo_github.normalize import parse_timestamp
-from aeo_platform.config import get_settings
+from aeo_github.normalize import parse_timestamp, redact_observation
+from aeo_platform.config import get_settings, runtime_redactor
 from aeo_platform.db import get_session_factory
 from aeo_platform.models import (
     ArtifactMetadata,
@@ -372,6 +372,8 @@ async def handle_github_sync(
         return artifact, observation, storage_key, payload_bytes
 
     try:
+        redactor = runtime_redactor(settings)
+        records = [redact_observation(record, redactor) for record in records]
         prepared = await asyncio.gather(*(prepare_record(record) for record in records))
         observation_rows = [item[1] for item in prepared]
         payloads_by_key = {item[2]: item[3] for item in prepared}

@@ -9,7 +9,7 @@
 | `I-01` | Partial | GitHub REST GET-only connector, two configured repositories (`Clucky` and `New-API` display names), fine-grained read-only PAT configured and private-repository access live-verified |
 | `I-02` | Partial | Commit/PR/issue/workflow metadata ingestion; repository-ID-fenced canonical pagination; 100-page budget; filtered Actions search cap fails closed at 1,000; per-collection replay watermarks (2 days for commits/PRs/issues, 30 days for workflow runs). Webhook signatures are not applicable to polling; CI logs/artifacts are not ingested |
 | `I-03` | Implemented for V0 | Versioned outbox envelope, canonical JSON artifacts, upload-time and read-time SHA-256 verification, durable upload reservations and cross-tenant reference-aware orphan cleanup |
-| `I-04` | Partial | Connector-level text redaction; centralized egress scanning and log-sink verification remain open |
+| `I-04` | Partial | Shared connector/central ingress redaction before hashing and persistence; known runtime secret masking, structured and stdlib log formatting, digest-verified redacted observation previews. Independent model egress gate, historical artifact remediation and real CI-log coverage remain open |
 | `I-05` | Partial | Repository assets and metadata only; branch, service, owner and dependency inventory remain open |
 | `I-06` | Partial | Five direct repository metadata predicates with observation provenance; richer bitemporal verification/conflict model remains open |
 | `I-07` | Partial | Local tenant-scoped asset and claim read APIs; authenticated user/asset ACL enforcement remains open |
