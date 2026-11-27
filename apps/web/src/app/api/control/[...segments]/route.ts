@@ -23,7 +23,7 @@ function allowed(method: string, segments: string[]) {
   if (root === "missions" && uuid.test(id ?? "") && segments.length === 3) {
     return (method === "GET" && ["ledger", "outcome"].includes(action)) || (method === "POST" && ["authorize", "cancel"].includes(action));
   }
-  if (root === "approvals" && uuid.test(id ?? "") && segments.length === 3) return method === "POST" && action === "decide";
+  if (root === "approvals" && uuid.test(id ?? "") && segments.length === 3) return (method === "POST" && action === "decide") || (method === "GET" && action === "review");
   if (root === "providers" && /^[a-z0-9][a-z0-9_.-]{0,79}$/i.test(id ?? "")) {
     if (segments.length === 2) return method === "GET" || method === "PATCH";
     if (segments.length === 3) return method === "POST" && ["grants", "revoke"].includes(action);

@@ -118,3 +118,39 @@ against the previously authorized disposable fixture database with migration
 deprecation warnings. The synthetic DELIVERING gate, controlled remote PR
 and unresolved delivery hold remain explicit limitations. This does not
 verify the amended migration 0018 or live external delivery.
+
+## Human review of the exact verified candidate
+
+The authenticated governance API exposes a read-only
+`GET /v1/approvals/{decision_id}/review` for an eligible pending CREATE_PR
+decision. The service checks current tenant membership, read and approval
+authority, active warrant, policy/plan/epoch bindings and the immutable
+checkpoint/verification chain. It reopens bounded baseline, candidate and
+verification report objects using derived tenant-scoped keys, verifies their
+bytes and metadata, reconciles the stored independent test reports, and
+derives the candidate Git head. Only the complete bounded text diff and
+reconciled test counts are presented; hidden test bodies, raw reports and
+storage keys are not returned. Unsupported text, invisible controls,
+redaction-sensitive content and oversized diffs fail closed, rather than
+presenting a partial review.
+
+The browser loads this evidence through an authenticated no-store route and
+requires the exact binding digest for positive confirmation. A positive
+CREATE_PR approval through the HTTP API also requires the reviewer-bound
+review digest. The API reopens the evidence and checks that digest before
+recording the decision. Rejecting an action does not require a successful
+review. Non-PR approvals retain their existing behavior. The lower-level
+trusted governance service remains a separate exact-binding approval boundary.
+
+The extended PostgreSQL/S3/Docker/Git/controlled-HTTP integration passed in
+36.33s after fixing fixture-only idempotency cleanup. It checks unauthenticated
+and foreign tenant denial, absence of raw storage material, missing review
+digest, artifact byte swap denial, exact replay, and distinct reviewers'
+review digests before the existing controlled PR recovery path. Seven
+additional review presentation tests pass. The frontend typecheck, lint,
+production build and all 19 proxy tests pass.
+
+This does not prove that a human actually read the diff, independently rerun
+the oracle at approval time, or inspected every aspect of the action request.
+It does not add authority to publish remotely, expand the supported Git
+workspace format, or close the production delivery and settlement gaps.

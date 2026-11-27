@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from aeo_api.auth import AccessContext, get_access_context
+from aeo_api.routes import governance
 from aeo_contracts.budgets import ReservationStatus
 from aeo_contracts.governance import DecisionOutcome, Principal, PrincipalType, contract_digest
 from aeo_contracts.missions import AcceptanceCriterion, AcceptanceKind, MissionState
@@ -22,11 +24,12 @@ from aeo_platform.authority import database_clock, effective_epoch, lock_authori
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.authority_models import AuthorityPermit
 from aeo_platform.budgets import get_budget_reservation
+from aeo_platform.db import get_session
 from aeo_platform.local_mission_executor import LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.local_verified_delivery import LocalVerifiedDelivery
 from aeo_platform.mission_workspace_custody import WorkspaceCustody
-from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent
+from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent, IdempotencyKey
 from aeo_platform.pr_delivery import PRDeliveryService
 from aeo_platform.pr_delivery_models import PRDeliveryIntent
 from aeo_platform.provider_models import (
@@ -45,6 +48,7 @@ from aeo_platform.provider_registry import (
 from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
 from aeo_platform.runtime_protocol import sha256_bytes
 from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry
+from fastapi import FastAPI
 from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration, response
 from sqlalchemy import update
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
@@ -71,6 +75,7 @@ async def cleanup_delivery(portfolio):  # noqa: F811
     yield
     async with portfolio.ledger.sessions.begin() as session:
         for model in (
+            IdempotencyKey,
             PRDeliveryIntent,
             ProviderGrantRecord,
             ProviderProbeAttempt,
@@ -153,6 +158,7 @@ async def test_verified_executor_to_native_git_and_pr_intent(
     durable_store,  # noqa: F811
     cleanup_delivery,
     tmp_path,
+    monkeypatch,
 ):
     root, git, commit, source = local_repository
     auth = portfolio.authority
@@ -327,8 +333,82 @@ async def test_verified_executor_to_native_git_and_pr_intent(
         assert pending.decision.outcome is DecisionOutcome.REQUIRE_APPROVAL, (
             pending.decision.reason_code
         )
-        await auth.approval(pending.decision)
-        await auth.approval(pending.decision, actor=auth.reviewers[1])
+        # Exercise the real authenticated HTTP boundary, not just direct
+        # governance service calls. No reviewer-supplied artifact keys.
+        app = FastAPI()
+        app.include_router(governance.router)
+        access = AccessContext(auth.tenant, auth.reviewers[0].id)
+
+        async def session_dependency():
+            async with sessions() as session:
+                yield session
+
+        app.dependency_overrides[get_session] = session_dependency
+        app.dependency_overrides[get_access_context] = lambda: access
+        monkeypatch.setattr(governance, "ArtifactStore", lambda: store)
+        url = f"/v1/approvals/{pending.decision.decision_id}"
+        payload = {"binding_digest": contract_digest(pending.decision.binding), "approve": True}
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://fixture"
+        ) as client:
+            access = AccessContext(auth.tenant, None)
+            assert (await client.get(url + "/review")).status_code == 401
+            access = AccessContext(uuid4(), auth.reviewers[0].id)
+            assert (await client.get(url + "/review")).status_code in {403, 404, 409}
+            access = AccessContext(auth.tenant, auth.reviewers[0].id)
+            review_response = await client.get(url + "/review")
+            assert review_response.status_code == 200, review_response.text
+            review = review_response.json()
+            assert review_response.headers["cache-control"] == "no-store"
+            assert review["changed_paths"] == ["main.sh"]
+            assert review["artifact_digest"] == runtime.material.candidate.digest
+            assert review["candidate_head"] == runtime.material.head.oid
+            assert review["diff"] and "main.sh" in review["diff"]
+            assert all(
+                r["candidate"]["passed"] == r["candidate"]["total"] > 0 for r in review["results"]
+            )
+            assert "report" not in review and "storage_key" not in review
+            assert (
+                await client.post(
+                    url + "/decide", json=payload, headers={"Idempotency-Key": str(uuid4())}
+                )
+            ).status_code == 409
+            request = {**payload, "review_digest": review["review_digest"]}
+            try:
+                s3.put_object(Bucket=store.bucket, Key=metadata.storage_key, Body=b"swapped")
+                assert (await client.get(url + "/review")).status_code == 409
+                assert (
+                    await client.post(
+                        url + "/decide", json=request, headers={"Idempotency-Key": str(uuid4())}
+                    )
+                ).status_code == 409
+            finally:
+                s3.put_object(
+                    Bucket=store.bucket,
+                    Key=metadata.storage_key,
+                    Body=runtime.material.candidate.artifact,
+                )
+            headers = {"Idempotency-Key": str(uuid4())}
+            approval = await client.post(url + "/decide", json=request, headers=headers)
+            assert approval.status_code == 200, approval.text
+            replay = await client.post(url + "/decide", json=request, headers=headers)
+            assert replay.status_code == 200 and replay.headers["idempotency-replayed"] == "true"
+            access = AccessContext(auth.tenant, auth.reviewers[1].id)
+            assert (
+                await client.post(
+                    url + "/decide", json=request, headers={"Idempotency-Key": str(uuid4())}
+                )
+            ).status_code == 412
+            second = await client.get(url + "/review")
+            assert second.status_code == 200, second.text
+            assert second.json()["review_digest"] != review["review_digest"]
+            approved = await client.post(
+                url + "/decide",
+                json={**payload, "review_digest": second.json()["review_digest"]},
+                headers={"Idempotency-Key": str(uuid4())},
+            )
+            assert approved.status_code == 200, approved.text
         # This fixture uses the existing lifecycle gate, not a production
         # approval->DELIVERING coordinator. Actual permit claim remains real.
         current = (await auth.ledger.transition(current, MissionState.WAITING_APPROVAL)).mission

@@ -7,6 +7,22 @@ const headers = { Authorization: "Bearer fixture-only", "X-AEO-Tenant": id };
 const origin = "http://localhost:3210";
 const context = (...segments) => ({ params: Promise.resolve({ segments }) });
 
+test("verified approval review is an exact authenticated read-only route", async t => {
+  const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.pathname, `/v1/approvals/${id}/review`);
+    assert.equal(url.search, "");
+    assert.equal(options.method, "GET");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ review_digest: "fixture" });
+  });
+  const path = `${origin}/api/control/approvals/${id}/review?artifact=forged`;
+  const ctx = context("approvals", id, "review");
+  assert.equal((await GET(new Request(path), ctx)).status, 401);
+  assert.equal((await GET(new Request(path, { headers }), ctx)).status, 200);
+  assert.equal((await POST(new Request(path, { method: "POST", headers, body: "{}" }), ctx)).status, 404);
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
 test("outcome is a read-only authenticated route", async t => {
   const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url.pathname, `/v1/missions/${id}/outcome`);

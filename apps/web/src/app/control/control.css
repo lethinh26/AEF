@@ -12,3 +12,4 @@
 .control-card .control-confirmation input { margin-top: 3px; }
 .control-card .goal-warning { margin: 0; }
 .control-section { display: grid; gap: 12px; }
+.control-review-diff { max-height: 28rem; overflow: auto; white-space: pre; tab-size: 4; unicode-bidi: isolate; direction: ltr; border: 1px solid var(--line, #8b929b); border-radius: 8px; padding: 12px; font-size: 12px; line-height: 1.65; }

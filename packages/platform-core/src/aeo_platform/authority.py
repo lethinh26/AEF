@@ -1045,6 +1045,26 @@ async def list_pending_approvals(
     return tuple(result)
 
 
+async def get_pending_approval(
+    session: AsyncSession, *, actor: Principal, decision_id: UUID
+) -> PendingApproval:
+    """Resolve one exact binding with the same current ACL and authority as the queue."""
+    global_row, local = await lock_authority(session, actor.tenant_id)
+    await _require_human(session, actor)
+    row = await session.scalar(
+        select(AuthorityDecision).where(
+            AuthorityDecision.tenant_id == actor.tenant_id,
+            AuthorityDecision.id == decision_id,
+        )
+    )
+    if row is None:
+        raise AuthorityError(AuthorityErrorCode.NOT_FOUND)
+    pending = await _pending(session, actor, row, global_row, local, await database_clock(session))
+    if pending.rejected or actor.id == pending.binding.principal_id:
+        raise AuthorityError(AuthorityErrorCode.DENIED)
+    return pending
+
+
 async def decide_approval(
     session: AsyncSession,
     *,
@@ -1052,6 +1072,7 @@ async def decide_approval(
     decision_id: UUID,
     expected_binding_digest: str,
     approve: bool,
+    validated_review_digest: str | None = None,
 ) -> ApprovalDecisionResult:
     """Human acts on the server's exact persisted binding, not caller-supplied scope."""
     require_transaction(session)
@@ -1114,6 +1135,7 @@ async def decide_approval(
                 "operation_id": str(pending.operation_id),
                 "binding_digest": pending.binding_digest,
                 "approved": approve,
+                "validated_review_digest": validated_review_digest,
             },
         )
         return ApprovalDecisionResult(

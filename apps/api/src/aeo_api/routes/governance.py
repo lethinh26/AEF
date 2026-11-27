@@ -6,12 +6,14 @@ from uuid import UUID
 
 from aeo_contracts.authority import AuthorityPolicy
 from aeo_contracts.governance import (
+    ActionKind,
     Digest,
     FrozenContract,
     GovernanceControl,
     Principal,
     PrincipalType,
 )
+from aeo_platform.approval_review import read_approval_review
 from aeo_platform.authority import (
     AuthorityError,
     AuthorityErrorCode,
@@ -19,6 +21,7 @@ from aeo_platform.authority import (
     clear_control,
     decide_approval,
     get_authority_status,
+    get_pending_approval,
     list_pending_approvals,
     publish_policy,
 )
@@ -30,6 +33,7 @@ from aeo_platform.idempotency import (
     request_hash,
 )
 from aeo_platform.models import AuditEvent
+from aeo_platform.object_store import ArtifactStore
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -46,6 +50,7 @@ OperationKey = Annotated[UUID, Header(alias="Idempotency-Key")]
 class ApprovalRequest(FrozenContract):
     binding_digest: Digest
     approve: bool = Field(strict=True)
+    review_digest: Digest | None = None
 
 
 def human(access) -> Principal:
@@ -212,6 +217,19 @@ async def approvals(
         raise authority_error(error) from None
 
 
+@router.get("/approvals/{decision_id}/review")
+async def approval_review(decision_id: UUID, access: Access, session: Session):
+    try:
+        async with session.begin():
+            return response(
+                await read_approval_review(
+                    session, actor=human(access), decision_id=decision_id, store=ArtifactStore()
+                )
+            )
+    except AuthorityError as error:
+        raise authority_error(error) from None
+
+
 @router.post("/approvals/{decision_id}/decide")
 async def approve_or_reject(
     decision_id: UUID,
@@ -223,12 +241,31 @@ async def approve_or_reject(
     actor = human(access)
 
     async def decide():
+        validated = None
+        if request.approve:
+            pending = await get_pending_approval(session, actor=actor, decision_id=decision_id)
+            if pending.binding_digest != request.binding_digest:
+                raise AuthorityError(AuthorityErrorCode.STALE)
+            if pending.binding.action_kind is ActionKind.CREATE_PR:
+                if request.review_digest is None:
+                    raise AuthorityError(AuthorityErrorCode.CONFLICT)
+                review = await read_approval_review(
+                    session, actor=actor, decision_id=decision_id, store=ArtifactStore()
+                )
+                if review["review_digest"] != request.review_digest:
+                    raise AuthorityError(AuthorityErrorCode.STALE)
+                validated = review["review_digest"]
+            elif request.review_digest is not None:
+                raise AuthorityError(AuthorityErrorCode.INVALID)
+        elif request.review_digest is not None:
+            raise AuthorityError(AuthorityErrorCode.INVALID)
         return await decide_approval(
             session,
             actor=actor,
             decision_id=decision_id,
             expected_binding_digest=request.binding_digest,
             approve=request.approve,
+            validated_review_digest=validated,
         )
 
     return await _mutate(
@@ -236,7 +273,7 @@ async def approve_or_reject(
         actor,
         key,
         "governance.decide_approval",
-        {"decision_id": str(decision_id), **request.model_dump(mode="json")},
+        {"decision_id": str(decision_id), **request.model_dump(mode="json", exclude_none=True)},
         decide,
         decide,
     )
