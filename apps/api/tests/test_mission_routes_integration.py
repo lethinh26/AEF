@@ -160,6 +160,9 @@ async def test_mission_proposal_owner_replay_and_revocation():
             response = await client.post("/v1/missions", json=spec, headers=headers)
             assert response.status_code == 201, response.text
             assert response.json()["state"] == "PROPOSED" and response.headers["etag"] == '"1"'
+            listed = await client.get("/v1/missions")
+            assert listed.status_code == 200
+            assert [item["spec"]["id"] for item in listed.json()["items"]] == [str(mission_id)]
             replay = await client.post("/v1/missions", json=spec, headers=headers)
             assert replay.status_code == 201 and replay.headers["idempotency-replayed"] == "true"
             revised = {**spec, "objective": "Investigate isolated regression"}
@@ -177,6 +180,7 @@ async def test_mission_proposal_owner_replay_and_revocation():
             assert [item["sequence"] for item in ledger.json()["events"]] == [1, 2]
             access = AccessContext(tenant, other)
             assert (await client.get(url)).status_code == 404
+            assert (await client.get("/v1/missions")).json() == {"items": []}
             assert (await client.get("/v1/governance")).status_code == 403
             assert (
                 await client.post(
@@ -314,6 +318,7 @@ async def test_mission_proposal_owner_replay_and_revocation():
                     {"tenant": tenant},
                 )
             assert (await client.get(url)).status_code == 404
+            assert (await client.get("/v1/missions")).json() == {"items": []}
             assert (
                 await client.post("/v1/missions", json=spec, headers=headers)
             ).status_code == 403

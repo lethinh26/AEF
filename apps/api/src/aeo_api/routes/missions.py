@@ -45,7 +45,7 @@ from aeo_platform.missions import (
     revise_proposed_mission,
     transition_mission,
 )
-from aeo_platform.models import Opportunity, OpportunityEvidence
+from aeo_platform.models import Goal, Opportunity, OpportunityEvidence
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from sqlalchemy import func, select, text
@@ -353,6 +353,47 @@ async def submit_mission(spec: MissionSpec, access: Access, session: Session, ke
             "Idempotency-Replayed": str(result.replayed).lower(),
         },
     )
+
+
+@router.get("")
+async def mission_index(
+    access: Access,
+    session: Session,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=10000)] = 0,
+):
+    actor = _actor(access)
+    async with session.begin():
+        # Apply owner/asset ACL before pagination, then recheck the full
+        # opportunity evidence scope on each row.
+        rows = await session.scalars(
+            select(Mission)
+            .join(
+                Goal,
+                (Goal.id == Mission.goal_id) & (Goal.tenant_id == Mission.tenant_id),
+            )
+            .where(
+                Mission.tenant_id == actor.tenant_id,
+                Goal.owner_id == actor.id,
+                access.asset_scope(Mission.asset_id),
+            )
+            .order_by(Mission.created_at.desc(), Mission.id)
+            .offset(offset)
+            .limit(limit)
+        )
+        items = []
+        for row in rows:
+            if await _authorized(
+                session,
+                actor,
+                goal_id=row.goal_id,
+                asset_id=row.asset_id,
+                opportunity_id=row.opportunity_id,
+            ):
+                mission = await get_mission(session, tenant_id=actor.tenant_id, mission_id=row.id)
+                if mission is not None:
+                    items.append(_view(mission))
+    return JSONResponse({"items": items}, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/{mission_id}")

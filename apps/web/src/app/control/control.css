@@ -1,0 +1,14 @@
+.control-grid { display: grid; gap: 14px; }
+.control-card { display: grid; gap: 10px; }
+.control-card h3, .control-card p { margin: 0; }
+.control-card pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow: auto; background: var(--canvas-raised); padding: 12px; border-radius: 8px; font-size: 11px; line-height: 1.6; }
+.control-card .goal-facts { margin: 0; }
+.control-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.control-toolbar a { color: var(--accent-strong); }
+.control-json { min-height: 220px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important; }
+.control-digest { overflow-wrap: anywhere; font-size: 11px; }
+.control-card label input[type="checkbox"] { width: auto; margin-right: 8px; min-height: auto; }
+.control-card .control-confirmation { display: flex; align-items: flex-start; gap: 7px; }
+.control-card .control-confirmation input { margin-top: 3px; }
+.control-card .goal-warning { margin: 0; }
+.control-section { display: grid; gap: 12px; }
