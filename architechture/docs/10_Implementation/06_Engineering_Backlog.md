@@ -6,8 +6,8 @@
 
 | Story | Current state | Implemented boundary |
 |---|---|---|
-| `G-01`–`G-03` | Partial | Typed charter/SLIs/budget, owner and scope checks, lifecycle, fresh-version measurements, optimistic concurrency, idempotency, audit/outbox and authenticated API. Trusted collection and scheduled refresh are not connected |
-| `G-04`, `G-07` | Partial | Goal dashboard, charter editing, lifecycle actions, evidence and freshness, review interval and evaluation service. Browser login/acceptance and review alerts remain open |
+| `G-01`–`G-03` | Partial | Typed charter/SLIs/budget, owner and scope checks, lifecycle, fresh-version measurements, optimistic concurrency, idempotency, audit/outbox and authenticated API. Trusted measurement collection remains open |
+| `G-04`, `G-07` | Partial | Goal dashboard, charter editing, lifecycle actions, evidence/freshness, review interval and bounded 60-second rotating worker sweep of active goals; stale/revoked goals degrade with audit/outbox. Browser login/acceptance and review notification delivery remain open |
 | `I-01` | Partial | GitHub REST GET-only connector, two configured repositories (`Clucky` and `New-API` display names), fine-grained read-only PAT configured and private-repository access live-verified |
 | `I-02` | Partial | Commit/PR/issue/workflow metadata ingestion; repository-ID-fenced canonical pagination; 100-page budget; filtered Actions search cap fails closed at 1,000; per-collection replay watermarks (2 days for commits/PRs/issues, 30 days for workflow runs). Webhook signatures are not applicable to polling; CI logs/artifacts are not ingested |
 | `I-03` | Implemented for V0 | Versioned outbox envelope, canonical JSON artifacts, upload-time and read-time SHA-256 verification, durable upload reservations and cross-tenant reference-aware orphan cleanup |

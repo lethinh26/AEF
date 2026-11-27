@@ -11,6 +11,7 @@ import structlog
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID, ensure_configured_github_sources
 from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
+from aeo_platform.goal_refresh import refresh_active_goals
 from aeo_platform.logging import configure_logging
 from aeo_platform.models import Job, SourceConnection
 from aeo_platform.source_jobs import queue_due_github_syncs
@@ -423,9 +424,23 @@ async def run_worker(
             await ensure_configured_github_sources(session)
     last_source_schedule = 0.0
     last_artifact_cleanup = 0.0
+    last_goal_refresh: float | None = None
+    goal_cursor: UUID | None = None
 
     while True:
         now_monotonic = asyncio.get_running_loop().time()
+        if last_goal_refresh is None or now_monotonic - last_goal_refresh >= 60:
+            try:
+                sweep = await refresh_active_goals(
+                    factory, now=datetime.now(UTC), cursor=goal_cursor,
+                )
+                goal_cursor = sweep.next_cursor
+                if sweep.checked or sweep.failed or sweep.skipped:
+                    logger.info("goal_health_sweep", checked=sweep.checked,
+                                degraded=sweep.degraded, skipped=sweep.skipped, failed=sweep.failed)
+            except Exception as error:
+                logger.warning("goal_health_sweep_failed", error_type=type(error).__name__)
+            last_goal_refresh = now_monotonic
         if now_monotonic - last_artifact_cleanup >= 3_600:
             try:
                 await collect_expired_artifact_uploads(factory)

@@ -9,6 +9,7 @@ import pytest
 from aeo_api.routes.goals import get_goal_principal, router
 from aeo_contracts.goals import MeasurementSample
 from aeo_platform.db import get_session
+from aeo_platform.goal_refresh import refresh_active_goals
 from aeo_platform.goals import GoalError, GoalPrincipal, record_goal_measurement, refresh_goal
 from aeo_platform.models import Asset, AuditEvent, Organization, OutboxEvent, User
 from fastapi import FastAPI
@@ -192,13 +193,23 @@ async def test_goal_owner_version_measurement_and_audit_contract():
             assert activated["status"]["lifecycle"] == "active"
             assert activated["health"]["write_eligible"]
 
-            async with factory.begin() as session:
-                degraded = await refresh_goal(
-                    session, tenant_id, goal_id, now=now + timedelta(hours=25)
-                )
-                assert degraded["status"]["lifecycle"] == "degraded"
-                assert not degraded["health"]["write_eligible"]
-                assert degraded["health"]["measurements"][0]["reason"] == "stale"
+            healthy_sweep = await refresh_active_goals(factory, now=datetime.now(UTC), limit=1)
+            assert healthy_sweep.checked == 1
+            assert healthy_sweep.degraded == 0
+            assert healthy_sweep.next_cursor == goal_id
+            end_sweep = await refresh_active_goals(
+                factory, now=now, cursor=healthy_sweep.next_cursor, limit=1
+            )
+            assert end_sweep.checked == 0 and end_sweep.next_cursor is None
+
+            sweep = await refresh_active_goals(factory, now=now + timedelta(hours=25))
+            assert sweep.checked >= 1 and sweep.degraded >= 1 and sweep.failed == 0
+            # A repeated sweep cannot create another degradation event.
+            repeated = await refresh_active_goals(factory, now=now + timedelta(hours=25))
+            assert repeated.degraded == 0
+            degraded = (await client.get(url)).json()
+            assert degraded["status"]["lifecycle"] == "degraded"
+            assert not degraded["health"]["write_eligible"]
             replaced = await client.patch(url, json={"spec": charter}, headers=headers(6))
             assert replaced.status_code == 200, replaced.text
             replacement = replaced.json()
@@ -231,6 +242,7 @@ async def test_goal_owner_version_measurement_and_audit_contract():
             assert [item["version"] for item in evidence["versions"]] == [2, 1]
             assert any(row["outcome"] == "rejected" for row in evidence["audit"])
             assert any(row["reason_code"] == "scope_or_owner_revoked" for row in evidence["audit"])
+            assert any(row["reason_code"] == "measurement_unavailable" for row in evidence["audit"])
 
         async with factory() as session:
             events = list(
