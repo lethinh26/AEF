@@ -23,11 +23,12 @@
 | `M-07`, `V-01`–`V-04` | Partial | Owner-pinned immutable registry snapshot, strict JUnit/JSON count and case-inventory reconciliation, verifier/runner identity and digest binding, trust gates and executable data-only fixture. Production sandbox/CI adapter, durable owner authority/evidence custody and actual mission integration remain open |
 | `M-01`, `M-09`, `M-10` | Partial | Typed mission protocol, durable immutable plans, checkpoint and transition ledger, CAS/replay and bounded repair rules; owner-authenticated proposal/revision/read/ledger API. Runtime authority resolver, actual external reconciliation, cancellation/compensation executor and repair scheduling remain open |
 | `M-05` | Partial | Operator-pinned local Docker profile runner, isolated non-root network-none containers, bounded tmpfs/CPU/memory/PID/output/time and scoped cleanup verified on real benign fixtures. Durable crash janitor, repo/oracle/artifact integration and production isolation/PEP remain open |
+| `M-02`, `S-04` | Partial | Tenant-scoped versioned provider profile, secret-reference interfaces, exact HTTPS hostname allowlist, public DNS validation and pinned-IP TLS transport, bounded protocol parsing and synthetic tool-call probe. Mocked transport/DNS/TLS regressions pass; durable administration/vault, live compatibility and path traversal/prompt injection controls remain open |
 | `S-01` | Partial | RFC 7662 access-token validation, issuer/subject binding, tenant membership, read ACLs and revocation checks; shared-deployment SSO provisioning and live provider/browser acceptance remain open |
 | `S-03`, `S-06` | Partial | Scoped control and revocation policy, action/approval digest binding and one-use permit contracts; durable atomic control, approval and audit integration remains open |
 | `S-05` | Partial | Hard-cap reservation ledger for micro-USD, requests, steps and seconds; concurrency, replay, expiry and overrun tested on PostgreSQL. Real provider/runtime enforcement, trusted provisioning and overrun response integration remain open |
 
-The status above describes the deployed scope, not completion of the broader story wording below.
+The status above describes the implemented and locally verified scope, not completion of the broader story wording below or proof of production deployment.
 
 Verification on 2026-11-27: migrations 0001 through 0006 applied to an isolated PostgreSQL 17 database; all 121 existing Python tests (including 21 PostgreSQL integration tests) passed, as did Ruff and the web typecheck, lint and production build. This is local regression evidence for the observer/world baseline, not evidence of V0 human evaluation, production deployment, or later stories.
 
