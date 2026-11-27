@@ -50,7 +50,7 @@ const groups = [
   {
     label: "INTELLIGENCE",
     items: [
-      { label: "Goals", href: "#", icon: "target" as const, soon: true },
+      { label: "Goals", href: "/goals", icon: "target" as const },
       { label: "World Model", href: "/world", icon: "box" as const },
       { label: "Sources", href: "/sources", icon: "network" as const },
       { label: "Opportunities", href: "/opportunities", icon: "sparkles" as const },
@@ -67,6 +67,7 @@ const groups = [
 
 function currentLabel(pathname: string): string {
   if (pathname === "/") return "Overview";
+  if (pathname.startsWith("/goals")) return "Goals";
   if (pathname.startsWith("/world")) return "World Model";
   if (pathname.startsWith("/sources")) return "Sources";
   if (pathname.startsWith("/evidence")) return "Evidence";
