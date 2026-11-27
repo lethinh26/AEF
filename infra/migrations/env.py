@@ -7,6 +7,7 @@ from aeo_platform import (  # noqa: F401
     goal_models,
     identity_models,
     mission_models,
+    portfolio_models,
 )
 from aeo_platform.config import get_settings
 from aeo_platform.models import Base
