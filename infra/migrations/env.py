@@ -4,6 +4,7 @@ from logging.config import fileConfig
 from aeo_platform import (  # noqa: F401
     authority_models,
     budget_models,
+    capability_models,
     goal_models,
     identity_models,
     mission_models,
