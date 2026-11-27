@@ -3,18 +3,25 @@
 import asyncio
 import json
 import os
+from urllib.parse import urlsplit
+from uuid import uuid4
 
+import boto3
 import pytest
-from aeo_contracts.budgets import ReservationStatus
+from aeo_contracts.budgets import BudgetUnits, ReservationRequest, ReservationStatus
+from aeo_contracts.governance import Principal, PrincipalType
 from aeo_contracts.missions import MissionState
 from aeo_contracts.runtime import RuntimeReason
 from aeo_contracts.verification import VerificationResult
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.authority_models import AuthorityPermit
 from aeo_platform.budget_models import BudgetAccount, BudgetReservation
+from aeo_platform.budgets import release_budget, reserve_budget
 from aeo_platform.docker_case_verifier import CLIAssertion
 from aeo_platform.git_workspace import GitSnapshot
-from aeo_platform.models import AuditEvent
+from aeo_platform.mission_workspace_custody import CustodyDenied, WorkspaceCustody
+from aeo_platform.models import ArtifactMetadata, ArtifactUploadReservation, AuditEvent
+from aeo_platform.object_store import ArtifactStore
 from aeo_platform.runtime_authority import (
     LiveRuntimePolicySource,
     PostgresRuntimeAuthority,
@@ -32,11 +39,12 @@ from aeo_platform.workspace_tools import (
     PublicTest,
     workspace_tools,
 )
+from botocore.config import Config
 from runtime_test_fixtures import configuration
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
 from test_git_workspace import BASE_SCRIPT, FIXED_SCRIPT, call, local_repository  # noqa: F401
-from test_portfolio_integration import authority, ledger, portfolio  # noqa: F401
+from test_portfolio_integration import authority, config, ledger, portfolio  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("AEO_TEST_DATABASE_URL"),
@@ -44,11 +52,63 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture
+async def durable_store(durable, portfolio, monkeypatch):  # noqa: F811
+    if not durable:
+        yield None
+        return
+    endpoint = os.getenv("AEO_TEST_S3_ENDPOINT")
+    assert urlsplit(endpoint).hostname in {"127.0.0.1", "localhost"}
+    bucket = f"aeo-workspace-{uuid4().hex}"
+    s3 = boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id="aeo-fixture",
+        aws_secret_access_key="disposable_fixture_only",
+        region_name="us-east-1",
+        config=Config(signature_version="s3v4", retries={"max_attempts": 1}),
+    )
+    s3.create_bucket(Bucket=bucket)
+    monkeypatch.setattr("aeo_platform.object_store.get_s3_client", lambda: s3)
+    try:
+        yield ArtifactStore(bucket), s3
+    finally:
+        tenant = portfolio.tenant
+        async with portfolio.ledger.sessions.begin() as session:
+            await session.execute(
+                delete(ArtifactMetadata).where(ArtifactMetadata.tenant_id == tenant)
+            )
+            await session.execute(
+                delete(ArtifactUploadReservation).where(
+                    ArtifactUploadReservation.storage_key.startswith(
+                        f"mission-workspaces/{tenant}/"
+                    )
+                )
+            )
+        for item in s3.list_objects_v2(Bucket=bucket).get("Contents", ()):
+            s3.delete_object(Bucket=bucket, Key=item["Key"])
+        s3.delete_bucket(Bucket=bucket)
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "durable",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                not os.getenv("AEO_TEST_S3_ENDPOINT"), reason="Set disposable S3 fixture endpoint"
+            ),
+        ),
+    ],
+)
 async def test_real_workspace_gateway_and_protected_verifier(
     portfolio,  # noqa: F811
     local_repository,  # noqa: F811
     cli_executor,  # noqa: F811
+    durable,
+    durable_store,
 ):
     root, git, commit, loader = local_repository
     auth = portfolio.authority
@@ -62,7 +122,10 @@ async def test_real_workspace_gateway_and_protected_verifier(
     auth.proposed = auth.proposed.model_copy(update={"base_commit": commit})
     portfolio.candidates[auth.proposed.id] = (auth.ledger, auth.proposed)
     await portfolio.approve_all()
-    await portfolio.configure()
+    coordinator = Principal(id=uuid4(), tenant_id=auth.tenant, type=PrincipalType.SERVICE_WORKER)
+    await portfolio.configure(
+        config(scheduler_workers=(coordinator.id,), lease_seconds=60) if durable else None
+    )
     tick = await portfolio.tick()
     resource_lease = await portfolio.lease(tick.decision.outcomes[0].lease_id)
     assert (await portfolio.claim(resource_lease)).newly_claimed
@@ -155,6 +218,50 @@ async def test_real_workspace_gateway_and_protected_verifier(
     assert public["status"] == "passed" and public["acceptance"] is False
     baseline, candidate = workspace.freeze()
     assert GitSnapshot.parse(candidate).as_dict()["main.sh"] == FIXED_SCRIPT
+    if durable:
+        store, s3 = durable_store
+        custody = WorkspaceCustody(sessions, store)
+        # A real unresolved reservation prevents a supposedly final checkpoint.
+        outstanding = await portfolio.run(
+            reserve_budget,
+            request=ReservationRequest(
+                tenant_id=binding.tenant_id,
+                goal_id=binding.goal_id,
+                goal_version=binding.goal_version,
+                mission_id=binding.mission_id,
+                operation_id=uuid4(),
+                action_digest=sha256_bytes(b"fixture outstanding"),
+                amount=BudgetUnits(cost_microusd=0, requests=1, steps=1, seconds=1),
+                lease_seconds=30,
+            ),
+        )
+        with pytest.raises(CustodyDenied, match="unreconciled_execution"):
+            await custody.seal(coordinator, workspace, live)
+        await portfolio.run(
+            release_budget, tenant_id=binding.tenant_id, reservation_id=outstanding.id
+        )
+        sealed = await custody.seal(coordinator, workspace, live)
+        assert sealed.state is MissionState.VERIFYING
+        assert sealed.checkpoint.checkpoint.consumed_steps == 5
+        assert sealed.checkpoint.checkpoint.consumed_model_requests == 0
+        assert sealed.checkpoint.checkpoint.changed_files == 1
+        assert sealed.checkpoint.checkpoint.artifact_digest == sha256_bytes(candidate)
+        # New service instance reloads from durable DB/S3, not the closed workspace.
+        custody = WorkspaceCustody(sessions, store)
+        loaded = await custody.load(coordinator, binding)
+        assert loaded.baseline.artifact == baseline and loaded.candidate.artifact == candidate
+        baseline, candidate = loaded.baseline.artifact, loaded.candidate.artifact
+        with pytest.raises(CustodyDenied):
+            await custody.load(coordinator.model_copy(update={"tenant_id": uuid4()}), binding)
+        async with sessions() as session:
+            metadata = await session.get(
+                ArtifactMetadata, sealed.checkpoint.checkpoint.artifacts[1].id
+            )
+        s3.put_object(Bucket=store.bucket, Key=metadata.storage_key, Body=b"swapped")
+        with pytest.raises(CustodyDenied, match="artifact_digest_mismatch"):
+            await custody.load(coordinator, binding)
+        s3.put_object(Bucket=store.bucket, Key=metadata.storage_key, Body=candidate)
+        assert (await custody.load(coordinator, binding)).candidate.artifact == candidate
     verifier, verification_binding, pin = make_verifier(
         workspace.baseline,
         cli_executor,
@@ -162,7 +269,7 @@ async def test_real_workspace_gateway_and_protected_verifier(
         owner=auth.owner,
     )
     verification_binding = verification_binding.model_copy(
-        update={"artifact_digest": workspace.digest}
+        update={"artifact_digest": sha256_bytes(candidate)}
     )
     # IndependentVerifier is synchronous; execute from a dedicated thread for
     # this test only, with no concurrent workspace mutation or cancellation.
@@ -208,9 +315,11 @@ async def test_real_workspace_gateway_and_protected_verifier(
                 )
             )
         )
-    assert len(permits) == len(reservations) == 5
+    assert len(permits) == 5
+    assert len(reservations) == 5 + int(durable)
     assert all(row.state == "settled" for row in permits)
-    assert all(row.status == ReservationStatus.SETTLED for row in reservations)
+    assert sum(row.status == ReservationStatus.SETTLED for row in reservations) == 5
+    assert sum(row.status == ReservationStatus.RELEASED for row in reservations) == int(durable)
     assert all(row.spent_requests == 5 and row.reserved_requests == 0 for row in accounts)
     assert sum(row.action == "runtime.tool.denied" for row in audit) == 1
     serialized = json.dumps([row.details for row in audit])

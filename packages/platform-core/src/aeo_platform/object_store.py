@@ -89,11 +89,22 @@ class ArtifactStore:
             Key=safe_key,
         )
 
-    async def get_bytes(self, key: str) -> bytes:
+    async def get_bytes(self, key: str, *, max_bytes: int | None = None) -> bytes:
         safe_key = validate_object_key(key)
 
         def download() -> bytes:
             response = get_s3_client().get_object(Bucket=self.bucket, Key=safe_key)
-            return response["Body"].read()
+            stream = response["Body"]
+            try:
+                if max_bytes is None:
+                    return stream.read()
+                if max_bytes < 1 or response.get("ContentLength", max_bytes + 1) > max_bytes:
+                    raise ValueError("Artifact exceeds read limit")
+                body = stream.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    raise ValueError("Artifact exceeds read limit")
+                return body
+            finally:
+                stream.close()
 
         return await asyncio.to_thread(download)
