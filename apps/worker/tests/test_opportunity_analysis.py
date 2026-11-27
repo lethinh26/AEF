@@ -45,14 +45,14 @@ def test_ci_failure_clusters_deduplicate_replayed_workflow_runs() -> None:
         id=uuid4(),
         asset_id=asset_id,
         occurred_at=datetime.now(UTC) - timedelta(hours=1),
-        source_event_id="workflow_run:123:1",
+        source_event_id="workflow_run:123:1:2026-11-22T10:00:00Z",
         summary="Workflow Backend CI finished with failure on main",
     )
     replay = SimpleNamespace(
         id=uuid4(),
         asset_id=asset_id,
         occurred_at=datetime.now(UTC) - timedelta(minutes=30),
-        source_event_id="workflow_run:123:1",
+        source_event_id="workflow_run:123:1:2026-11-22T10:05:00Z",
         summary="Workflow Backend CI finished with failure on main",
     )
     distinct_runs = [
@@ -68,11 +68,11 @@ def test_ci_failure_clusters_deduplicate_replayed_workflow_runs() -> None:
 
     assert len(clusters) == 1
     assert len(clusters[0].observations) == 3
-    assert {item.source_event_id for item in clusters[0].observations} == {
-        "workflow_run:123:1",
-        "run:2",
-        "run:3",
-    }
+    assert sum(
+        item.source_event_id.startswith("workflow_run:123:1:")
+        for item in clusters[0].observations
+    ) == 1
+    assert sum(item.source_event_id.startswith("run:") for item in clusters[0].observations) == 2
 
 
 def test_ci_failure_cluster_ignores_non_failure_or_unparseable_observations() -> None:

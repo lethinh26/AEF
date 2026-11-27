@@ -28,6 +28,7 @@ async def collect_repository_snapshot(
     repository_slug: str,
     *,
     since: datetime | None = None,
+    resource_watermarks: dict[str, datetime] | None = None,
 ) -> list[NormalizedObservation]:
     owner, repository = validate_repository_slug(repository_slug)
     owner_path = quote(owner, safe="")
@@ -35,32 +36,55 @@ async def collect_repository_snapshot(
     prefix = f"/repos/{owner_path}/{repository_path}"
     per_page = 100
 
-    repository_data = await client.get_json(prefix)
-    commits_params: dict[str, str | int] = {"per_page": per_page}
-    if since is not None:
-        commits_params["since"] = since.isoformat()
+    watermarks = resource_watermarks or {}
+    commits_since = watermarks.get("commits", since)
+    pulls_since = watermarks.get("pull_requests", since)
+    issues_since = watermarks.get("issues", since)
+    workflows_since = watermarks.get("workflow_runs", since)
 
-    commits = await client.get_json(f"{prefix}/commits", params=commits_params)
-    pulls = await client.get_json(
+    repository_data = await client.get_json(prefix)
+    if not isinstance(repository_data, dict) or type(repository_data.get("id")) is not int:
+        raise ValueError("GitHub repository endpoint returned an invalid payload")
+    repository_id = repository_data["id"]
+    commits_params: dict[str, str | int] = {"per_page": per_page}
+    if commits_since is not None:
+        commits_params["since"] = commits_since.isoformat()
+
+    commits = await client.get_paginated_json(
+        f"{prefix}/commits", params=commits_params, repository_id=repository_id
+    )
+    pulls = await client.get_paginated_json(
         f"{prefix}/pulls",
         params={"state": "all", "sort": "updated", "direction": "desc", "per_page": per_page},
+        stop_before=pulls_since,
+        timestamp_key="updated_at",
+        repository_id=repository_id,
     )
-    issues = await client.get_json(
+    issues_params: dict[str, str | int] = {
+        "state": "all",
+        "sort": "updated",
+        "direction": "desc",
+        "per_page": per_page,
+    }
+    if issues_since is not None:
+        issues_params["since"] = issues_since.isoformat()
+    issues = await client.get_paginated_json(
         f"{prefix}/issues",
-        params={"state": "all", "sort": "updated", "direction": "desc", "per_page": per_page},
+        params=issues_params,
+        repository_id=repository_id,
     )
-    workflow_response = await client.get_json(
-        f"{prefix}/actions/runs", params={"per_page": per_page}
+    workflow_params: dict[str, str | int] = {"per_page": per_page}
+    if workflows_since is not None:
+        workflow_params["created"] = f">={workflows_since.date().isoformat()}"
+    workflow_runs = await client.get_paginated_json(
+        f"{prefix}/actions/runs",
+        params=workflow_params,
+        items_key="workflow_runs",
+        repository_id=repository_id,
     )
 
-    if not isinstance(repository_data, dict):
-        raise ValueError("GitHub repository endpoint returned an invalid payload")
     if not all(isinstance(items, list) for items in (commits, pulls, issues)):
         raise ValueError("GitHub list endpoint returned an invalid payload")
-    workflow_runs = workflow_response.get("workflow_runs", [])
-    if not isinstance(workflow_runs, list):
-        raise ValueError("GitHub Actions endpoint returned an invalid payload")
-
     classification = "internal" if repository_data.get("private") else "public"
     observations = [normalize_repository(repository_data)]
     observations.extend(

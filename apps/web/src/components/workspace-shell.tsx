@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { ApiStatus } from "./api-status";
 
-type IconName = "grid" | "target" | "network" | "sparkles" | "rocket" | "shield" | "activity" | "settings";
+type IconName = "grid" | "target" | "network" | "sparkles" | "rocket" | "shield" | "activity" | "settings" | "box";
 
 function Icon({ name, size = 17 }: { name: IconName; size?: number }) {
   const shared = {
@@ -37,6 +37,8 @@ function Icon({ name, size = 17 }: { name: IconName; size?: number }) {
       return <svg {...shared}><path d="M3 12h4l2.1-6 4.1 12 2.2-6H21" /></svg>;
     case "settings":
       return <svg {...shared}><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" /><circle cx="12" cy="12" r="3.5" /></svg>;
+    case "box":
+      return <svg {...shared}><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" /><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21M8 5.2l8 4.5" /></svg>;
   }
 }
 
@@ -49,6 +51,7 @@ const groups = [
     label: "INTELLIGENCE",
     items: [
       { label: "Goals", href: "#", icon: "target" as const, soon: true },
+      { label: "World Model", href: "/world", icon: "box" as const },
       { label: "Sources", href: "/sources", icon: "network" as const },
       { label: "Opportunities", href: "/opportunities", icon: "sparkles" as const },
     ],
@@ -64,6 +67,7 @@ const groups = [
 
 function currentLabel(pathname: string): string {
   if (pathname === "/") return "Overview";
+  if (pathname.startsWith("/world")) return "World Model";
   if (pathname.startsWith("/sources")) return "Sources";
   if (pathname.startsWith("/evidence")) return "Evidence";
   if (pathname.startsWith("/opportunities")) return "Opportunities";

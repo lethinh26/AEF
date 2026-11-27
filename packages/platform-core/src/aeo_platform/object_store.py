@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from functools import lru_cache
 from pathlib import PurePosixPath
 
@@ -24,8 +25,30 @@ def get_s3_client():
         aws_access_key_id=settings.s3_access_key,
         aws_secret_access_key=settings.s3_secret_key,
         region_name="us-east-1",
-        config=Config(signature_version="s3v4", retries={"max_attempts": 3, "mode": "standard"}),
+        config=Config(
+            signature_version="s3v4",
+            connect_timeout=10,
+            read_timeout=30,
+            retries={"max_attempts": 3, "mode": "standard"},
+        ),
     )
+
+
+async def _run_s3_call_despite_cancellation(function, **kwargs):
+    operation = asyncio.create_task(asyncio.to_thread(function, **kwargs))
+    cancellation_requested = False
+    while not operation.done():
+        try:
+            await asyncio.shield(operation)
+        except asyncio.CancelledError:
+            cancellation_requested = True
+    if cancellation_requested:
+        try:
+            operation.result()
+        except BaseException:
+            pass
+        raise asyncio.CancelledError
+    return operation.result()
 
 
 class ArtifactStore:
@@ -43,7 +66,10 @@ class ArtifactStore:
         sha256: str,
     ) -> str:
         safe_key = validate_object_key(key)
-        await asyncio.to_thread(
+        actual_sha256 = hashlib.sha256(body).hexdigest()
+        if actual_sha256 != sha256:
+            raise ValueError("Artifact payload does not match its declared SHA-256 digest")
+        await _run_s3_call_despite_cancellation(
             get_s3_client().put_object,
             Bucket=self.bucket,
             Key=safe_key,
@@ -52,6 +78,16 @@ class ArtifactStore:
             Metadata={"sha256": sha256},
         )
         return safe_key
+
+    async def delete_object(self, key: str) -> None:
+        safe_key = validate_object_key(key)
+        # Keep the reservation row lock held until the non-cancellable S3 delete
+        # finishes, even if the cleanup task receives repeated cancellation.
+        await _run_s3_call_despite_cancellation(
+            get_s3_client().delete_object,
+            Bucket=self.bucket,
+            Key=safe_key,
+        )
 
     async def get_bytes(self, key: str) -> bytes:
         safe_key = validate_object_key(key)

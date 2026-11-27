@@ -20,6 +20,8 @@ from aeo_platform.outbox import append_event
 from sqlalchemy import case, select
 from sqlalchemy.dialects.postgresql import insert
 
+from aeo_worker.leases import JobLease, assert_job_lease
+
 logger = structlog.get_logger(__name__)
 CI_FAILURE_WINDOW = timedelta(days=7)
 MINIMUM_REPEATED_FAILURES = 3
@@ -66,6 +68,8 @@ def build_ci_failure_clusters(
         workflow_name = prefix.removeprefix("Workflow ").strip()
         if workflow_name:
             event_key = getattr(observation, "source_event_id", None) or str(observation.id)
+            if isinstance(event_key, str) and event_key.startswith("workflow_run:"):
+                event_key = ":".join(event_key.split(":")[:3])
             dedup_key = (observation.asset_id, workflow_name, event_key)
             if dedup_key in seen_events:
                 continue
@@ -104,7 +108,9 @@ def _evidence_id(opportunity_id: UUID, observation_id: UUID) -> UUID:
     return uuid5(NAMESPACE_URL, f"aeo:opportunity-evidence:{opportunity_id}:{observation_id}")
 
 
-async def handle_github_opportunity_analysis(payload: dict) -> None:
+async def handle_github_opportunity_analysis(
+    payload: dict, lease: JobLease | None = None
+) -> None:
     source_id = UUID(payload["source_connection_id"])
     factory = get_session_factory()
     now = datetime.now(UTC)
@@ -112,6 +118,7 @@ async def handle_github_opportunity_analysis(payload: dict) -> None:
 
     async with factory() as session:
         async with session.begin():
+            await assert_job_lease(session, lease)
             source = await session.scalar(
                 select(SourceConnection).where(SourceConnection.id == source_id)
             )

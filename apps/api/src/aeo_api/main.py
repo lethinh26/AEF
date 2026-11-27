@@ -10,6 +10,7 @@ from aeo_api.routes.health import router as health_router
 from aeo_api.routes.opportunities import router as opportunities_router
 from aeo_api.routes.overview import router as overview_router
 from aeo_api.routes.sources import router as sources_router
+from aeo_api.routes.world import router as world_router
 
 
 @asynccontextmanager
@@ -38,6 +39,7 @@ def create_app() -> FastAPI:
     application.include_router(overview_router)
     application.include_router(sources_router)
     application.include_router(opportunities_router)
+    application.include_router(world_router)
     return application
 
 

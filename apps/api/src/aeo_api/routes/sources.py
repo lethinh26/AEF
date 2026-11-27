@@ -1,4 +1,7 @@
+import hashlib
+import hmac
 import json
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -19,6 +22,21 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 router = APIRouter(prefix="/v1", tags=["sources", "evidence"])
+
+
+def _has_unknown_retry_deadline(source: SourceConnection) -> bool:
+    retry_after_at = source.retry_after_at
+    if (
+        source.last_error_code == "github_rate_limited"
+        and source.status == "error"
+        and retry_after_at is None
+    ):
+        return True
+    if source.last_error_code != "worker_lease_expired" or retry_after_at is None:
+        return False
+    if retry_after_at.tzinfo is None:
+        retry_after_at = retry_after_at.replace(tzinfo=UTC)
+    return retry_after_at == datetime.max.replace(tzinfo=UTC)
 
 
 @router.get("/sources")
@@ -58,6 +76,7 @@ async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -
                 "last_sync_completed_at": connection.last_sync_completed_at,
                 "last_observation_at": connection.last_observation_at,
                 "next_sync_at": connection.next_sync_at,
+                "retry_after_at": connection.retry_after_at,
                 "last_error_code": connection.last_error_code,
                 "credential_required": (
                     not bool(settings.github_token_value)
@@ -102,6 +121,16 @@ async def sync_github_sources(
             if settings.github_token_value
             else settings.github_public_repositories
         )
+        for source in connections:
+            if source.external_id in allowed_repositories and getattr(source, "status", None) == "error":
+                if _has_unknown_retry_deadline(source):
+                    # Explicit operator Sync acknowledges an unknown upstream
+                    # cooldown after a worker died before persisting its deadline.
+                    source.retry_after_at = None
+                source.status = "active"
+                source.sync_status = "failed"
+                source.next_sync_at = datetime.now(UTC)
+                source.last_error_code = None
         queued = await queue_due_github_syncs(
             session, force=True, allowed_repositories=allowed_repositories
         )
@@ -187,10 +216,22 @@ async def get_observation(
 
     storage_key = observation.payload_ref.removeprefix("artifact://")
     try:
-        payload = json.loads(await ArtifactStore().get_bytes(storage_key))
+        payload_bytes = await ArtifactStore().get_bytes(storage_key)
     except Exception as error:
         raise HTTPException(
             status_code=503, detail="Observation payload store is temporarily unavailable"
+        ) from error
+    expected_digest = (observation.payload_digest or "").removeprefix("sha256:")
+    actual_digest = hashlib.sha256(payload_bytes).hexdigest()
+    if not expected_digest or not hmac.compare_digest(actual_digest, expected_digest):
+        raise HTTPException(
+            status_code=503, detail="Observation artifact failed integrity verification"
+        )
+    try:
+        payload = json.loads(payload_bytes)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=503, detail="Observation artifact is not valid JSON"
         ) from error
     return {
         "id": str(observation.id),

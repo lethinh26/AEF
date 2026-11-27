@@ -8,17 +8,17 @@ The canonical architecture and product specifications live in [`architechture/do
 
 ## Current stage
 
-**V0 Shadow Brain — GitHub observer and first deterministic Opportunity Inbox.** The foundation includes a read-only GitHub connector, durable polling jobs, PostgreSQL observation metadata, S3-compatible evidence artifacts, Sources/Evidence views and a reproducible rule for repeated CI failures. The initial sources are `lethinh26/Clucky` and `lethinh26/Llms-System` (New-API). Clucky can sync anonymously; private New-API requires a dedicated fine-grained read-only token. See [`docs/runbooks/GITHUB_OBSERVER.md`](./docs/runbooks/GITHUB_OBSERVER.md).
+**V0 Shadow Brain — GitHub observer, evidence-backed repository World Model and deterministic Opportunity Inbox.** The foundation includes a read-only GitHub connector with bounded pagination and per-collection replay watermarks, durable polling jobs with rate-limit-aware retry, PostgreSQL observations and claims, SHA-256-verified S3-compatible evidence artifacts, Sources/Evidence/World Model views and a reproducible rule for repeated CI failures. The initial sources are `lethinh26/Clucky` and `lethinh26/Llms-System` (New-API). Clucky can sync anonymously; the private New-API source now has a configured fine-grained read-only token and a successful live sync verified on 2026-11-22. See [`docs/runbooks/GITHUB_OBSERVER.md`](./docs/runbooks/GITHUB_OBSERVER.md).
 
 The initial checkout contained architecture documents only; no earlier V1 source tree was present. Implementation code is being created directly in this repository.
 
 ## Repository map
 
-- `apps/api`: FastAPI entrypoint (health endpoints in the current foundation stage).
+- `apps/api`: FastAPI control-plane API for sources, observations, assets, claims, opportunities and health.
 - `apps/web`: Next.js Control Center.
 - `apps/worker`: database-backed background worker.
 - `packages/domain-contracts`: versioned domain and event contracts.
-- `packages/platform-core`: configuration, database, outbox and job primitives.
+- `packages/platform-core`: configuration, database, outbox, job primitives, asset/claim models and artifact storage.
 - `infra/migrations`: Alembic database migrations.
 - `infra/local`: local infrastructure notes and helpers.
 - `examples`: synthetic fixtures and example contracts.

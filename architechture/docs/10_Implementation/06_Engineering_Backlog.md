@@ -2,6 +2,24 @@
 
 > Đây là backlog tổ chức theo phụ thuộc và testability, **không phải yêu cầu làm tất cả trong V1**. Mã `P0` = bắt buộc trước mọi write action, `P1` = vertical slice, `P2` = nghiên cứu mở rộng. Mỗi story chỉ hoàn thành khi có test và observability tương ứng.
 
+## Implementation snapshot — 2026-11-22
+
+| Story | Current state | Implemented boundary |
+|---|---|---|
+| `I-01` | Partial | GitHub REST GET-only connector, two configured repositories (`Clucky` and `New-API` display names), fine-grained read-only PAT configured and private-repository access live-verified |
+| `I-02` | Partial | Commit/PR/issue/workflow metadata ingestion; repository-ID-fenced canonical pagination; 100-page budget; filtered Actions search cap fails closed at 1,000; per-collection replay watermarks (2 days for commits/PRs/issues, 30 days for workflow runs). Webhook signatures are not applicable to polling; CI logs/artifacts are not ingested |
+| `I-03` | Implemented for V0 | Versioned outbox envelope, canonical JSON artifacts, upload-time and read-time SHA-256 verification, durable upload reservations and cross-tenant reference-aware orphan cleanup |
+| `I-04` | Partial | Connector-level text redaction; centralized egress scanning and log-sink verification remain open |
+| `I-05` | Partial | Repository assets and metadata only; branch, service, owner and dependency inventory remain open |
+| `I-06` | Partial | Five direct repository metadata predicates with observation provenance; richer bitemporal verification/conflict model remains open |
+| `I-07` | Partial | Local tenant-scoped asset and claim read APIs; authenticated user/asset ACL enforcement remains open |
+| `O-01` | Implemented for V0 | Deterministic repeated-CI-failure candidate with linked observations and human triage |
+| `D-04` | Partial | Unique per-claim worker lease owner, 30-second heartbeat, five-minute lease, handler cancellation and transaction-level lease fencing; broader mission/resource reservations remain open |
+
+The status above describes the deployed scope, not completion of the broader story wording below.
+
+Verification on 2026-11-27: migrations 0001 through 0006 applied to an isolated PostgreSQL 17 database; all 121 existing Python tests (including 21 PostgreSQL integration tests) passed, as did Ruff and the web typecheck, lint and production build. This is local regression evidence for the observer/world baseline, not evidence of V0 human evaluation, production deployment, or later stories.
+
 ## Workstream G — Goals / Organization
 
 - `G-01 [P0]` Typed Goal contract, validate owner, scope, SLI và budget; test missing owner/metric.
