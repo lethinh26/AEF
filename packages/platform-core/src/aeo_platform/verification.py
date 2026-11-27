@@ -4,7 +4,7 @@ All constructors taking authority, mission bindings, runner adapters or evidence
 are trusted service composition boundaries; never expose them as agent APIs.
 """
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -202,6 +202,12 @@ class RunnerOutput:
     report: bytes
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class VerificationObservation:
+    record: EvidenceRecord
+    report: bytes | None
+
+
 class TrustedRunner(Protocol):
     """Implementation installed by trusted operator; never a model callback."""
 
@@ -229,6 +235,69 @@ class IndependentVerifier:
         input_bytes: bytes,
         artifact: bytes,
     ) -> EvidenceRecord:
+        attempt = self._attempt(binding, pin, input_bytes=input_bytes, artifact=artifact)
+        try:
+            runner, request = next(attempt)
+            try:
+                output = runner.run(request)
+            except Exception:
+                output = None
+            attempt.send(output)
+        except StopIteration as completed:
+            return completed.value
+        finally:
+            attempt.close()
+        raise VerificationDenied("Unexpected verification protocol")
+
+    async def observe_async(
+        self,
+        binding: VerificationBinding,
+        pin: RegistryPin,
+        *,
+        input_bytes: bytes,
+        artifact: bytes,
+        current: Callable[[], Awaitable[bool]],
+    ) -> VerificationObservation:
+        """Use an installed async runner and live fence, without thread detachment.
+
+        No synchronous fallback is allowed. Cancellation propagates to the
+        runner, which owns physical cleanup; callers retain unknown holds.
+        """
+        attempt = self._attempt(binding, pin, input_bytes=input_bytes, artifact=artifact)
+        output = None
+        try:
+            runner, request = next(attempt)
+            try:
+                if await current():
+                    output = await runner.run_async(request, current=current)
+                    if not await current():
+                        output = None
+            except Exception:
+                output = None
+            attempt.send(output)
+        except StopIteration as completed:
+            record = completed.value
+            report = (
+                output.report
+                if output is not None
+                and record.evidence.receipt is not None
+                and isinstance(output.report, bytes)
+                and sha256_bytes(output.report) == record.evidence.receipt.report_digest
+                else None
+            )
+            return VerificationObservation(record, report)
+        finally:
+            attempt.close()
+        raise VerificationDenied("Unexpected verification protocol")
+
+    def _attempt(
+        self,
+        binding: VerificationBinding,
+        pin: RegistryPin,
+        *,
+        input_bytes: bytes,
+        artifact: bytes,
+    ) -> Generator[tuple[TrustedRunner, RunRequest], RunnerOutput | None, EvidenceRecord]:
         # Principal and binding come from authenticated services. A mismatched
         # verifier cannot mint even a rejected evidence record for that mission.
         if (
@@ -326,7 +395,9 @@ class IndependentVerifier:
             deadline=issued_at + timedelta(seconds=registration.timeout_seconds),
         )
         try:
-            output = runner.run(request)
+            output = yield runner, request
+            if output is None:
+                return blocked(VerificationReason.RUNNER_UNAVAILABLE)
             # Revalidate even if a trusted adapter accidentally used model_copy.
             observed = RunnerReceipt.model_validate(output.receipt.model_dump(mode="python"))
         except Exception:

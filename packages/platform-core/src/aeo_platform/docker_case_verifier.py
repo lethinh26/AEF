@@ -240,7 +240,12 @@ class DockerProtectedRunner:
     def profile(self) -> RunnerProfile:
         return RunnerProfile.SANDBOX_STRUCTURED_V1
 
-    async def run_async(self, request: RunRequest) -> RunnerOutput:
+    async def run_async(
+        self,
+        request: RunRequest,
+        *,
+        current: Callable[[], Awaitable[bool]] | None = None,
+    ) -> RunnerOutput:
         registration = request.registration
         if (
             self.identity.type != PrincipalType.SERVICE_WORKER
@@ -290,7 +295,7 @@ class DockerProtectedRunner:
             for case in oracle.cases:
                 # Host owns expected output and case ID. Only validated candidate
                 # bytes + this input are sent; generated files are discarded.
-                status = await self.executor.run_case(request.artifact, case)
+                status = await self.executor.run_case(request.artifact, case, current=current)
                 results.append(TestCaseResult(case_id=case.case_id, status=status))
         cases = tuple(results)
         parsed = ParsedTestResult(counts=counts_from_cases(cases), cases=cases)

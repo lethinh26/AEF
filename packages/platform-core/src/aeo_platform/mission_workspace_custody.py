@@ -168,7 +168,15 @@ def _scope(mission, asset, baseline, candidate):
     )
 
 
-async def _usage(session, binding, executed_permits, *, baseline_digest, candidate_digest):
+async def _usage(
+    session,
+    binding,
+    executed_permits,
+    *,
+    baseline_digest,
+    candidate_digest,
+    verification_hold: UUID | None = None,
+):
     """Read real settled ledger and trace; reject unknown or non-local effects."""
     holds = tuple(
         await session.scalars(
@@ -176,6 +184,9 @@ async def _usage(session, binding, executed_permits, *, baseline_digest, candida
             .where(
                 BudgetReservation.tenant_id == binding.tenant_id,
                 BudgetReservation.mission_id == binding.mission_id,
+                BudgetReservation.id != verification_hold
+                if verification_hold is not None
+                else True,
             )
             .order_by(BudgetReservation.id)
             .limit(_MAX_OPERATIONS + 1)
@@ -631,53 +642,61 @@ class WorkspaceCustody:
     async def load(self, coordinator: Principal, binding: RuntimeBinding) -> SealedWorkspace:
         """Reload the exact checkpoint from durable bytes, not an agent report."""
         async with self.sessions.begin() as session:
-            mission, _, asset = await _current(
-                session,
-                coordinator,
-                binding,
-                {MissionState.VERIFYING, MissionState.READY_TO_DELIVER},
-            )
-            checkpoint = mission.checkpoint.checkpoint if mission.checkpoint else None
-            if (
-                checkpoint is None
-                or checkpoint.task_id != binding.run_id
-                or checkpoint.has_unknown_effects
-                or len(checkpoint.artifacts) != 2
-                or checkpoint.artifacts[0].id != uuid5(binding.run_id, "baseline")
-                or checkpoint.artifacts[1].id != uuid5(binding.run_id, "candidate")
-                or checkpoint.artifact_digest != mission.candidate_artifact_digest
-            ):
-                raise CustodyDenied("checkpoint_missing")
-            snapshots = []
-            for ref in checkpoint.artifacts:
-                row = await session.scalar(
-                    select(ArtifactMetadata).where(
-                        ArtifactMetadata.tenant_id == binding.tenant_id,
-                        ArtifactMetadata.id == ref.id,
-                    )
+            return await self._load_in_transaction(session, coordinator, binding)
+
+    async def _load_in_transaction(
+        self, session, coordinator: Principal, binding: RuntimeBinding
+    ) -> SealedWorkspace:
+        # The caller owns the tenant/lease transaction when publishing evidence.
+        if not session.in_transaction():
+            raise CustodyDenied("transaction_required")
+        mission, _, asset = await _current(
+            session,
+            coordinator,
+            binding,
+            {MissionState.VERIFYING, MissionState.READY_TO_DELIVER},
+        )
+        checkpoint = mission.checkpoint.checkpoint if mission.checkpoint else None
+        if (
+            checkpoint is None
+            or checkpoint.task_id != binding.run_id
+            or checkpoint.has_unknown_effects
+            or len(checkpoint.artifacts) < 2
+            or checkpoint.artifacts[0].id != uuid5(binding.run_id, "baseline")
+            or checkpoint.artifacts[1].id != uuid5(binding.run_id, "candidate")
+            or checkpoint.artifact_digest != mission.candidate_artifact_digest
+        ):
+            raise CustodyDenied("checkpoint_missing")
+        snapshots = []
+        for ref in checkpoint.artifacts[:2]:
+            row = await session.scalar(
+                select(ArtifactMetadata).where(
+                    ArtifactMetadata.tenant_id == binding.tenant_id,
+                    ArtifactMetadata.id == ref.id,
                 )
-                if (
-                    row is None
-                    or row.storage_key != _key(binding, ref)
-                    or row.media_type != _MEDIA
-                    or row.sha256 != ref.digest[7:]
-                    or row.classification != asset.data_class.value
-                    or not 0 < row.size_bytes <= MAX_SNAPSHOT_BYTES
-                ):
-                    raise CustodyDenied("artifact_metadata_mismatch")
-                body = await self.store.get_bytes(row.storage_key, max_bytes=MAX_SNAPSHOT_BYTES)
-                if len(body) != row.size_bytes or sha256_bytes(body) != ref.digest:
-                    raise CustodyDenied("artifact_digest_mismatch")
-                snapshots.append(GitSnapshot.parse(body))
-            baseline, candidate = snapshots
+            )
             if (
-                candidate.digest != checkpoint.workspace_digest
-                or candidate.digest != checkpoint.artifact_digest
+                row is None
+                or row.storage_key != _key(binding, ref)
+                or row.media_type != _MEDIA
+                or row.sha256 != ref.digest[7:]
+                or row.classification != asset.data_class.value
+                or not 0 < row.size_bytes <= MAX_SNAPSHOT_BYTES
             ):
-                raise CustodyDenied("checkpoint_digest_mismatch")
-            _scope(mission, asset, baseline, candidate)
-            # Do not return bytes after a lease expired during object reads.
-            current, _, _ = await _current(session, coordinator, binding, {mission.state})
-            if current.row_version != mission.row_version:
-                raise CustodyDenied("checkpoint_revision_changed")
-            return SealedWorkspace(baseline, candidate)
+                raise CustodyDenied("artifact_metadata_mismatch")
+            body = await self.store.get_bytes(row.storage_key, max_bytes=MAX_SNAPSHOT_BYTES)
+            if len(body) != row.size_bytes or sha256_bytes(body) != ref.digest:
+                raise CustodyDenied("artifact_digest_mismatch")
+            snapshots.append(GitSnapshot.parse(body))
+        baseline, candidate = snapshots
+        if (
+            candidate.digest != checkpoint.workspace_digest
+            or candidate.digest != checkpoint.artifact_digest
+        ):
+            raise CustodyDenied("checkpoint_digest_mismatch")
+        _scope(mission, asset, baseline, candidate)
+        # Do not return bytes after a lease expired during object reads.
+        current, _, _ = await _current(session, coordinator, binding, {mission.state})
+        if current.row_version != mission.row_version:
+            raise CustodyDenied("checkpoint_revision_changed")
+        return SealedWorkspace(baseline, candidate)

@@ -129,14 +129,27 @@ Repository tests cannot replace or delete the held-out oracle. Candidate
 generated files (including links or attempted protected-file edits) are
 discarded with the container; no generated workspace files are imported.
 
+`LocalMissionVerifier.verify(coordinator, binding)` integrates this runner
+with the durable VERIFYING checkpoint. It checks the live lease, independent
+identity, owner and exact preparation pins, reloads both archives from object
+storage, reconciles execution usage against the VERIFYING event, and commits
+a separate bounded verification budget reservation. The async runner checks
+the live fence during each Docker case. It replays the immutable baseline
+and tests the candidate against the same protected cases; the baseline replay
+is retrospective, not a prospective measurement before editing. Exact raw
+structured reports and their evidence records are stored in object storage,
+read back and hashed, and appended to the durable checkpoint. Only a valid
+positive-count candidate pass with a valid baseline and settled budget can
+enter READY_TO_DELIVER. A failed candidate retains evidence without becoming
+verified; unknown effects require reconciliation rather than automatic retry.
+
 L1 functional evidence applies only to the exact CLI contract and tested
-artifact. It is not L2 security/operational or L3 outcome evidence. The
-advisory verification gate does not authorize delivery. The verifier's
-protected registry is in-process owner-controlled custody in this slice;
-operator identity resolution, durable oracle/evidence custody, real mission
-transition checks, independent verification quota reservation, global
-concurrency/recovery, and revocation of an in-flight verifier worker remain
-integration requirements. The Docker sandbox is not a hardened kernel boundary
+artifact. It is not L2 security/operational or L3 outcome evidence, and
+READY_TO_DELIVER does not itself authorize delivery. The verifier's protected
+registry is in-process owner-controlled custody in this slice; independently
+authenticated deployed workers, durable oracle administration, cross-process
+supervision and recovery, and physical stop observation remain integration
+requirements. The Docker sandbox is not a hardened kernel boundary
 against hostile multi-tenant code; production must assess image/daemon/kernel
 security and stronger isolation, including no ambient secrets and TTL janitor.
 No automatic repair loop, arbitrary commands, package installation, network,
@@ -168,5 +181,10 @@ The durable integration variant also exercises the real RESERVING -> PLANNING
 budget settlement, checkpoint and S3 reload. A missing pinned Docker image
 leaves the mission PLANNING, with its started hold retained and resource lease
 requiring reconciliation; no execution permit is issued. All three variants
-passed against fresh migrations 0001-0015. This does not prove physical stop
-observation or automated resume of an interrupted preparation.
+passed against fresh migrations 0001-0015. The expanded four-variant
+integration also executes the independent verification gate, persists the
+actual S3 report, and rejects a candidate engineered to pass the public smoke
+case but fail held-out cases. On the disposable database migrated through
+0016, the combined workspace, Docker, independent verifier and report suite
+passed 81 tests (395 SQLAlchemy deprecation warnings). This does not prove
+physical stop observation or automated resume of an interrupted preparation.

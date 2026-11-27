@@ -44,7 +44,7 @@ def cli_executor():
     return DockerCLIExecutor.create(Path(executable), daemon, image_id=image, entrypoint="main.sh")
 
 
-def make_verifier(baseline, cli_executor, *, runtime_binding=None, owner=None):
+def make_verifier(baseline, cli_executor, *, runtime_binding=None, owner=None, timeout_seconds=90):
     if runtime_binding is None:
         tenant, asset, mission = uuid4(), uuid4(), uuid4()
         executor = Principal(id=uuid4(), type=PrincipalType.AGENT_RUN, tenant_id=tenant)
@@ -89,7 +89,7 @@ def make_verifier(baseline, cli_executor, *, runtime_binding=None, owner=None):
         required_case_ids=("held_out_one", "held_out_two"),
         max_risk=RiskClass.R1,
         authority_epoch=epoch,
-        timeout_seconds=90,
+        timeout_seconds=timeout_seconds,
     )
     entry = approve_test(
         registration, oracle, authority=authority, authenticated_owner=owner, now=datetime.now(UTC)
