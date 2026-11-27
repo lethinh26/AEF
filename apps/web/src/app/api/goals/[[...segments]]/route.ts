@@ -18,7 +18,7 @@ async function forward(request: Request, { params }: Context) {
   const validPath = segments.length <= 2 && (!id || idPattern.test(id));
   const validMethod = segments.length === 0 ? ["GET", "POST"].includes(method)
     : segments.length === 1 ? ["GET", "PATCH"].includes(method)
-    : action === "evidence" ? method === "GET" : actions.has(action) && method === "POST";
+    : ["evidence", "economics"].includes(action) ? method === "GET" : actions.has(action) && method === "POST";
   if (!validPath || !validMethod) return errorResponse(404, "Goal endpoint not found.");
 
   const authorization = request.headers.get("Authorization");

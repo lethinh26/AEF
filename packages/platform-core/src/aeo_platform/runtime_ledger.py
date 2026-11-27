@@ -198,6 +198,11 @@ class PostgresRuntimeLedger:
                             "action_digest": action_digest,
                             "grant_digest": access.grant_digest,
                             "price_version": grant.price_version,
+                            "configured_model_digest": digest_tool_arguments(
+                                {"model": access.provider.profile.model}
+                            ),
+                            "input_price_microusd_per_million": grant.input_price_microusd_per_million,
+                            "output_price_microusd_per_million": grant.output_price_microusd_per_million,
                             "reserved_cost_microusd": grant.max_cost_microusd_per_request,
                             "timeout_seconds": timeout_seconds,
                         },
@@ -260,6 +265,13 @@ class PostgresRuntimeLedger:
             "cost_microusd": actual_cost,
             "cost_measured": False,
             "price_version": grant.price_version,
+            "configured_model_digest": digest_tool_arguments(
+                {"model": access.provider.profile.model}
+            ),
+            "input_price_microusd_per_million": grant.input_price_microusd_per_million,
+            "output_price_microusd_per_million": grant.output_price_microusd_per_million,
+            "self_reported_usage_cost_microusd": observed_cost if usage is not None else None,
+            "charge_method": "maximum_of_reservation_and_self_reported_usage_cost",
             "elapsed_seconds": seconds,
             "http_status": http_status,
             "reason": reason.value if reason else None,

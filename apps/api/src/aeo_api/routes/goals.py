@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 from aeo_contracts.goals import GoalSpec
 from aeo_platform.db import get_session
+from aeo_platform.goal_economics import goal_economics
 from aeo_platform.goals import (
     GoalError,
     GoalPrincipal,
@@ -194,6 +195,16 @@ async def goals_create(
 async def goals_get(goal_id: UUID, principal: Principal, session: Session) -> JSONResponse:
     try:
         result = await get_goal(session, principal, goal_id, now=datetime.now(UTC))
+    except GoalError as error:
+        return _goal_response(_error(error), error.status)
+    return _goal_response(result)
+
+
+@router.get("/{goal_id}/economics")
+async def goals_economics(goal_id: UUID, principal: Principal, session: Session) -> JSONResponse:
+    try:
+        async with session.begin():
+            result = await goal_economics(session, principal, goal_id)
     except GoalError as error:
         return _goal_response(_error(error), error.status)
     return _goal_response(result)

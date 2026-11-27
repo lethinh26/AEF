@@ -33,6 +33,22 @@ test("Goal proxy prevents cross-origin browser mutations", async (t) => {
   assert.equal(upstream.mock.callCount(), 0);
 });
 
+test("Goal economics forwards only authenticated GET and rejects mutation", async (t) => {
+  const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.pathname, "/v1/goals/" + id + "/economics");
+    assert.equal(options.method, "GET");
+    assert.equal(options.cache, "no-store");
+    return Response.json({ status: "not_provisioned", account: null, usage: null });
+  });
+  const url = origin + "/api/goals/" + id + "/economics";
+  assert.equal((await GET(new Request(url), context(id, "economics"))).status, 401);
+  assert.equal((await POST(new Request(url, { method: "POST", headers }), context(id, "economics"))).status, 404);
+  const response = await GET(new Request(url, { headers }), context(id, "economics"));
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
 test("Goal proxy forwards only approved headers and preserves backend status and ETag", async (t) => {
   const upstream = t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url.pathname, "/v1/goals/" + id);

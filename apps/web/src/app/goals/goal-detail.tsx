@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { GoalEditor } from "./goal-editor";
+import { GoalEconomics } from "./goal-economics";
 import { type Goal, type GoalAction, type GoalEvidence, type GoalSpec, type Lifecycle, formatTime, goalPath, goalRequest, GoalApiError } from "./goal-api";
 
 export type Mutation = { path: string; method: "POST" | "PATCH"; etag?: string; spec?: GoalSpec; label: string };
@@ -209,6 +210,7 @@ export function GoalDetail({ goal, etag, busy, blocked, error, mutate, onRefresh
       </div>}
     </section>
     <MeasurementTable goal={goal} />
+    {health.scope_authorized && <GoalEconomics key={goal.metadata.id + ":" + goal.row_version} goalId={goal.metadata.id} version={goal.metadata.version} onAccessLost={onAccessLost} />}
     <section className="goal-panel">
       <div className="goal-panel-header"><div><span className="section-kicker">BOUNDARIES</span><h2>Scope & safeguards</h2></div></div>
       <div className="goal-boundaries">

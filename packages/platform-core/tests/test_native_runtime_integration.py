@@ -182,6 +182,26 @@ async def test_real_committed_reservations_before_provider_and_tool_roundtrip(ru
         ]
     )
     audit_json = json.dumps([row.details for row in audit])
+    provider_events = [row for row in audit if row.action.startswith("runtime.provider.")]
+    grant = db.provider.grant
+    for event in provider_events:
+        assert (
+            event.details["input_price_microusd_per_million"]
+            == grant.input_price_microusd_per_million
+        )
+        assert (
+            event.details["output_price_microusd_per_million"]
+            == grant.output_price_microusd_per_million
+        )
+        assert event.details["configured_model_digest"].startswith("sha256:")
+    for event in provider_events:
+        if event.action == "runtime.provider.settled":
+            assert event.details["cost_measured"] is False
+            assert (
+                event.details["charge_method"]
+                == "maximum_of_reservation_and_self_reported_usage_cost"
+            )
+            assert event.details["self_reported_usage_cost_microusd"] is not None
     assert CONTEXT not in audit_json and KEY not in audit_json
     assert "Fixture content" not in audit_json and "Fixture candidate" not in audit_json
     # Same trusted run ID cannot start a new provider request, even after restart.
