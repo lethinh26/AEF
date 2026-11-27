@@ -202,10 +202,11 @@ class LocalMissionStarter:
             raise StartDenied("oracle_owner_not_current")
         # This slice is a single task, supported only by explicitly registered
         # tests. Do not claim arbitrary DAGs/reviews/measurement acceptance.
+        required = tuple(criterion for criterion in mission.spec.acceptance if criterion.required)
+        if not 1 <= len(required) <= 4 or len({c.verifier_ref for c in required}) != len(required):
+            raise StartDenied("unsupported_verification_plan")
         pins = []
-        for criterion in mission.spec.acceptance:
-            if not criterion.required:
-                continue
+        for criterion in required:
             entry = next(
                 (
                     item

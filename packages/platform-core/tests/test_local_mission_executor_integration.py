@@ -1,0 +1,305 @@
+"""Actual one-allocation execution; only provider I/O/identity are fixtures."""
+
+import asyncio
+import json
+import os
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from aeo_contracts.governance import Principal, PrincipalType, contract_digest
+from aeo_contracts.missions import AcceptanceCriterion, AcceptanceKind, MissionState
+from aeo_contracts.portfolio import LeaseState
+from aeo_contracts.runtime import RuntimeReason
+from aeo_platform.authority import AuthorityError, database_clock, effective_epoch, lock_authority
+from aeo_platform.authority_gateway import load_runtime_snapshot
+from aeo_platform.authority_models import AuthorityPermit
+from aeo_platform.budget_models import BudgetReservation
+from aeo_platform.local_mission_executor import LocalExecutionDenied, LocalMissionExecutor
+from aeo_platform.local_mission_start import LocalMissionStarter
+from aeo_platform.mission_dispatch import MissionDispatcher
+from aeo_platform.mission_workspace_custody import WorkspaceCustody
+from aeo_platform.models import AuditEvent
+from aeo_platform.provider_models import (
+    ProviderCurrent,
+    ProviderGrantRecord,
+    ProviderProbeAttempt,
+    ProviderProfileVersion,
+)
+from aeo_platform.provider_probe import ProviderProbe
+from aeo_platform.provider_registry import (
+    AuthorizedProbeRunner,
+    PostgresProviderRegistry,
+    publish_invocation_grant,
+    publish_provider,
+    revoke_provider,
+)
+from aeo_platform.provider_transport import ProbeHTTPResponse
+from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
+from aeo_platform.runtime_protocol import sha256_bytes
+from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry
+from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration, response
+from sqlalchemy import select
+from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
+from test_git_workspace import BASE_SCRIPT, FIXED_SCRIPT, local_repository  # noqa: F401
+from test_portfolio_integration import authority, config, ledger, portfolio  # noqa: F401
+from test_provider_registry_integration import probe_response
+from test_workspace_integration import durable_store  # noqa: F401
+
+pytestmark = pytest.mark.skipif(
+    not os.getenv("AEO_TEST_DATABASE_URL") or not os.getenv("AEO_TEST_S3_ENDPOINT"),
+    reason="Set disposable PostgreSQL and S3 test endpoints",
+)
+
+
+@pytest.fixture
+def durable():
+    return True
+
+
+@pytest.fixture
+async def providers_cleanup(portfolio):  # noqa: F811
+    yield
+    async with portfolio.ledger.sessions.begin() as session:
+        for model in (
+            ProviderGrantRecord,
+            ProviderProbeAttempt,
+            ProviderCurrent,
+            ProviderProfileVersion,
+        ):
+            await session.execute(
+                model.__table__.delete().where(model.tenant_id == portfolio.tenant)
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["success", "429", "revoked", "outcome_required"])
+async def test_supervised_native_mission_execution(
+    portfolio,  # noqa: F811
+    local_repository,  # noqa: F811
+    cli_executor,  # noqa: F811
+    durable_store,  # noqa: F811
+    providers_cleanup,
+    mode,
+):
+    root, git, commit, loader = local_repository
+    auth = portfolio.authority
+    spec = auth.ledger.spec
+    auth.ledger.spec = spec.model_copy(
+        update={
+            "target": spec.target.model_copy(update={"base_commit": commit}),
+            "acceptance": (
+                AcceptanceCriterion(
+                    id="regression",
+                    kind=AcceptanceKind.TEST,
+                    verifier_ref="test:held-out",
+                    required=True,
+                ),
+            ),
+            "outcome_measurement": spec.outcome_measurement if mode == "outcome_required" else None,
+        }
+    )
+    auth.proposed = auth.proposed.model_copy(update={"base_commit": commit})
+    portfolio.candidates[auth.proposed.id] = (auth.ledger, auth.proposed)
+    await portfolio.approve_all()
+    mission = await auth.ledger.current()
+    sessions = auth.ledger.sessions
+    coordinator = Principal(id=uuid4(), tenant_id=auth.tenant, type=PrincipalType.SERVICE_WORKER)
+    await portfolio.configure(
+        config(
+            scheduler_workers=(coordinator.id,),
+            lease_seconds=120,
+            mission_slots=1,
+            per_goal_slots=1,
+        )
+    )
+    async with sessions.begin() as session:
+        global_row, local = await lock_authority(session, auth.tenant)
+        now = await database_clock(session)
+        _, provider, _ = configuration(
+            mission,
+            authority_epoch=effective_epoch(global_row, local),
+            expires_at=min(now + timedelta(minutes=3), mission.warrant.expires_at),
+            max_cost_microusd_per_request=20,
+            input_price_microusd_per_million=100,
+            output_price_microusd_per_million=100,
+            max_model_requests=10,
+            max_steps=10,
+            max_elapsed_seconds=100,
+        )
+    await auth.run(publish_provider, actor=auth.owner, profile=provider.profile, expected_version=0)
+    vault = FakeVault(auth.tenant)
+    probe_transport = FakeTransport([probe_response()])
+    probe = AuthorizedProbeRunner(
+        sessions,
+        ProviderProbe(vault, FakeDNS(), probe_transport),
+        frozenset({contract_digest(provider.profile)}),
+    )
+    await probe.run(
+        actor=auth.owner, provider_id=provider.profile.id, version=1, operation_id=uuid4()
+    )
+    await auth.run(
+        publish_invocation_grant,
+        actor=auth.owner,
+        provider_id=provider.profile.id,
+        grant=provider.grant,
+    )
+    registry = PostgresProviderRegistry()
+    async with sessions.begin() as session:
+        binding = await registry.preview_approved(
+            session,
+            coordinator=coordinator,
+            mission_id=mission.spec.id,
+            provider_id=provider.profile.id,
+        )
+    assert binding.resource_lease_id is None
+    baseline = await loader.load(commit)
+    oracle, _, _ = make_verifier(
+        baseline, cli_executor, runtime_binding=binding, owner=auth.owner, timeout_seconds=25
+    )
+    starter = LocalMissionStarter(
+        sessions,
+        LocalRepositoryRegistry((LocalRepository(binding.tenant_id, binding.asset_id, loader),)),
+        cli_executor,
+        oracle.registry,
+        PostgresRuntimeAuthority(
+            sessions,
+            LiveRuntimePolicySource(
+                load_runtime_snapshot,
+                registry,
+                require_resource_lease=True,
+            ),
+        ),
+    )
+    patch = response(
+        name="apply_patch",
+        arguments=json.dumps(
+            {
+                "base_commit": commit,
+                "workspace_digest": baseline.digest,
+                "path": "main.sh",
+                "preimage_digest": sha256_bytes(BASE_SCRIPT),
+                "replacement": FIXED_SCRIPT.decode(),
+            }
+        ),
+        call_id="repair",
+    )
+    transport = FakeTransport([patch, response(candidate="Candidate prepared")])
+    if mode == "429":
+        transport.replies = [ProbeHTTPResponse(429, b"")]
+    if mode == "revoked":
+
+        async def revoke_mid_request():
+            await auth.run(
+                revoke_provider,
+                actor=auth.owner,
+                provider_id=provider.profile.id,
+                expected_version=1,
+            )
+            # The actual lease heartbeat must interrupt a still-running request.
+            await asyncio.sleep(8)
+
+        transport.callback = revoke_mid_request
+    store, _ = durable_store
+    executor = LocalMissionExecutor(
+        coordinator,
+        oracle.identity,
+        oracle.runners[0].identity,
+        starter,
+        WorkspaceCustody(sessions, store),
+        provider.profile.id,
+        frozenset({contract_digest(provider.profile)}),
+        vault,
+        FakeDNS(),
+        transport,
+        heartbeat_seconds=1,
+    )
+    dispatcher = MissionDispatcher(executor)
+    decision = await dispatcher.schedule()
+    if mode == "outcome_required":
+        assert not decision.decision.selected_mission_ids
+        assert decision.decision.outcomes[0].reason.value == "config_unavailable"
+        # A manual operator allocation cannot bypass the runtime boundary.
+        decision = await portfolio.tick()
+        lease_id = decision.decision.outcomes[0].lease_id
+        with pytest.raises(LocalExecutionDenied, match="outcome_baseline_required"):
+            await executor.run_allocated(lease_id)
+        assert not transport.calls
+        assert (await portfolio.lease(lease_id)).state is LeaseState.ALLOCATED
+        assert (await auth.ledger.current()).state is MissionState.RESERVING
+        return
+
+    assert decision.decision.selected_mission_ids == (mission.spec.id,)
+    lease_id = decision.decision.outcomes[0].lease_id
+    async with sessions.begin() as session:
+        binding = await registry.bind_allocated(
+            session, coordinator=coordinator, lease_id=lease_id, provider_id=provider.profile.id
+        )
+    result = await dispatcher.dispatch_one()
+    assert result is not None
+    current = await auth.ledger.current()
+    async with sessions() as session:
+        traces = tuple(
+            await session.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.tenant_id == auth.tenant,
+                    AuditEvent.correlation_id == binding.run_id,
+                )
+            )
+        )
+        holds = tuple(
+            await session.scalars(
+                select(BudgetReservation).where(BudgetReservation.tenant_id == auth.tenant)
+            )
+        )
+        permits = tuple(
+            await session.scalars(
+                select(AuthorityPermit).where(AuthorityPermit.tenant_id == auth.tenant)
+            )
+        )
+    assert result.run_id == binding.run_id and result.state == current.state
+    assert git("status", "--porcelain") == b"" and (root / "main.sh").read_bytes() == BASE_SCRIPT
+    if mode == "success":
+        assert (
+            result.state is MissionState.READY_TO_DELIVER
+            and result.reason is RuntimeReason.CANDIDATE
+        ), [(row.action, row.reason_code) for row in traces]
+        assert result.lease_state is LeaseState.ACTIVE
+        assert len(transport.calls) == 2 and len(permits) == 1 and len(holds) == 5
+        assert all(row.status == "settled" for row in holds)
+        assert current.checkpoint.checkpoint.consumed_steps == 6
+        snapshots = await executor.custody.load(coordinator, binding)
+        assert snapshots.candidate.as_dict()["main.sh"] == FIXED_SCRIPT
+        assert current.verified_artifact_digest == snapshots.candidate.digest
+        assert len(current.checkpoint.checkpoint.artifacts) == 3
+        assert "held_out_one" not in repr(transport.calls) and "held_out_two" not in repr(
+            transport.calls
+        )
+    else:
+        assert (
+            result.state is MissionState.BLOCKED
+            and result.lease_state is LeaseState.RECONCILIATION_REQUIRED
+        )
+        assert (
+            len(transport.calls) == 1 and not permits and current.verified_artifact_digest is None
+        )
+        blocked = next(row for row in traces if row.action == "runtime.execution.blocked")
+        if mode == "429":
+            assert result.reason is RuntimeReason.PROVIDER_FAILED
+            assert blocked.details["provider_rate_limited"] is True
+            assert datetime.fromisoformat(
+                blocked.details["review_not_before"]
+            ) - datetime.fromisoformat(blocked.details["observed_at"]) == timedelta(minutes=10)
+        else:
+            assert result.reason is RuntimeReason.RECONCILIATION_REQUIRED
+            assert any(
+                row.reason_code == "cancelled"
+                for row in traces
+                if row.action == "runtime.provider.settled"
+            )
+    assert (await portfolio.lease(lease_id)).row_version > 2  # actual heartbeats
+    calls = len(transport.calls)
+    with pytest.raises(AuthorityError):
+        await executor.run_allocated(lease_id)
+    assert await dispatcher.dispatch_one() is None
+    assert len(transport.calls) == calls

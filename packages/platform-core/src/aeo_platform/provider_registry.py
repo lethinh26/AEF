@@ -7,10 +7,11 @@ automatically replayed after an uncertain result.
 
 from dataclasses import dataclass
 from datetime import timedelta
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 from aeo_contracts.governance import Principal, PrincipalType, WarrantStatus, contract_digest
 from aeo_contracts.missions import MissionState
+from aeo_contracts.portfolio import LeaseState
 from aeo_contracts.providers import ProviderProbeResult, ProviderProfile, parse_provider_profile
 from aeo_contracts.runtime import ApprovedProvider, InvocationGrant, RuntimeBinding
 from pydantic import ValidationError
@@ -29,6 +30,7 @@ from aeo_platform.authority import (
     effective_epoch,
     lock_authority,
 )
+from aeo_platform.portfolio import _current_config, _scheduler_actor, get_resource_lease
 from aeo_platform.provider_models import (
     ProviderCurrent,
     ProviderGrantRecord,
@@ -406,6 +408,106 @@ async def publish_invocation_grant(session, *, actor, provider_id, grant: Invoca
 
 class PostgresProviderRegistry:
     """ProviderGrantSource for NativeRuntime. Recheck profile and current epoch."""
+
+    async def preview_approved(
+        self, session: AsyncSession, *, coordinator: Principal, mission_id: UUID, provider_id: str
+    ) -> RuntimeBinding:
+        """Read durable provider readiness for scheduling only; no executable lease."""
+        if coordinator.type is not PrincipalType.SERVICE_WORKER:
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        global_row, local = await lock_authority(session, coordinator.tenant_id)
+        _, config = await _current_config(session, coordinator.tenant_id)
+        await _scheduler_actor(session, coordinator, config)
+        mission, warrant = await active_mission_warrant(session, coordinator.tenant_id, mission_id)
+        row, profile = await _current(session, coordinator.tenant_id, provider_id)
+        now = await database_clock(session)
+        epoch = effective_epoch(global_row, local)
+        if (
+            mission is None
+            or warrant is None
+            or mission.state is not MissionState.APPROVED
+            or warrant.status is not WarrantStatus.ACTIVE
+            or warrant.principal.id == coordinator.id
+            or warrant.policy_version != local.policy_version
+            or not warrant.valid_from <= now < warrant.expires_at
+            or row.revoked
+        ):
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        binding = RuntimeBinding(
+            run_id=uuid5(mission_id, f"admission:{mission.current_plan_version}:{epoch}"),
+            mission_id=mission_id,
+            goal_id=mission.spec.goal_id,
+            goal_version=mission.spec.goal_version,
+            asset_id=mission.spec.target.asset_id,
+            principal=warrant.principal,
+            plan_version=mission.current_plan_version,
+            warrant_version=warrant.version,
+            policy_version=warrant.policy_version,
+            authority_epoch=epoch,
+            provider_id=profile.id,
+            provider_version=profile.version,
+            profile_digest=contract_digest(profile),
+        )
+        if await self.resolve(session, binding) is None:
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        return binding
+
+    async def bind_allocated(
+        self, session: AsyncSession, *, coordinator: Principal, lease_id: UUID, provider_id: str
+    ) -> RuntimeBinding:
+        """Resolve exact durable pins for a configured provider, never an implicit fallback.
+
+        This does not claim the allocation, reserve money or issue credentials.
+        The starter must atomically claim and recheck all pins before dispatch.
+        """
+        if coordinator.type is not PrincipalType.SERVICE_WORKER:
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        global_row, local = await lock_authority(session, coordinator.tenant_id)
+        lease = await get_resource_lease(session, actor=coordinator, lease_id=lease_id)
+        mission, warrant = await active_mission_warrant(
+            session, coordinator.tenant_id, lease.mission_id
+        )
+        row, profile = await _current(session, coordinator.tenant_id, provider_id)
+        now = await database_clock(session)
+        if (
+            lease.state is not LeaseState.ALLOCATED
+            or coordinator.id == lease.principal.id
+            or now >= min(lease.expires_at, lease.hard_deadline)
+            or effective_epoch(global_row, local) != lease.authority_epoch
+            or mission is None
+            or warrant is None
+            or mission.state is not MissionState.RESERVING
+            or mission.current_plan_version != lease.plan_version
+            or contract_digest(warrant) != lease.warrant_digest
+            or warrant.principal != lease.principal
+            or warrant.policy_version != local.policy_version
+            or warrant.status is not WarrantStatus.ACTIVE
+            or not warrant.valid_from <= now < warrant.expires_at
+            or mission.spec.goal_id != lease.goal_id
+            or mission.spec.target.asset_id != lease.asset_id
+            or row.revoked
+        ):
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        binding = RuntimeBinding(
+            run_id=uuid5(lease.id, f"runtime:{lease.fence}"),
+            mission_id=mission.spec.id,
+            goal_id=mission.spec.goal_id,
+            goal_version=mission.spec.goal_version,
+            asset_id=lease.asset_id,
+            principal=lease.principal,
+            plan_version=lease.plan_version,
+            warrant_version=warrant.version,
+            policy_version=warrant.policy_version,
+            authority_epoch=lease.authority_epoch,
+            provider_id=profile.id,
+            provider_version=profile.version,
+            profile_digest=contract_digest(profile),
+            resource_lease_id=lease.id,
+            resource_lease_fence=lease.fence,
+        )
+        if await self.resolve(session, binding) is None:
+            raise AuthorityError(AuthorityErrorCode.DENIED)
+        return binding
 
     async def resolve(
         self, session: AsyncSession, binding: RuntimeBinding

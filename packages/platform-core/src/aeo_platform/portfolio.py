@@ -137,6 +137,12 @@ class ReconciliationResolver(Protocol):
     ) -> ReconciliationProof | None: ...
 
 
+class AllocationReadiness(Protocol):
+    """Installed worker adapter may only narrow an already eligible candidate."""
+
+    async def allows(self, session: AsyncSession, candidate: ScheduleCandidate) -> bool: ...
+
+
 async def _human_role(session, actor: Principal):
     if actor.type is not PrincipalType.HUMAN_USER:
         return None
@@ -919,7 +925,11 @@ def _decision(row):
 
 
 async def schedule_portfolio(
-    session: AsyncSession, *, actor: Principal, operation_id: UUID
+    session: AsyncSession,
+    *,
+    actor: Principal,
+    operation_id: UUID,
+    readiness: AllocationReadiness | None = None,
 ) -> ScheduleResult:
     """Greedy admission, allocation and APPROVED->RESERVING in one transaction.
 
@@ -931,6 +941,8 @@ async def schedule_portfolio(
         global_row, local = await lock_authority(session, actor.tenant_id, tenant_optional=True)
         config_version, config = await _current_config(session, actor.tenant_id)
         await _scheduler_actor(session, actor, config)
+        if readiness is not None and actor.type is not PrincipalType.SERVICE_WORKER:
+            raise PortfolioError(PortfolioErrorCode.DENIED)
         existing = await session.scalar(
             select(DecisionRecord).where(
                 DecisionRecord.tenant_id == actor.tenant_id,
@@ -1009,6 +1021,24 @@ async def schedule_portfolio(
                     for row in rows[:_MAX_CANDIDATES]
                 ]
             )
+            if readiness is not None:
+                # The installed worker may not grant authority, inject capacity
+                # or replace the ranking. Record unsupported candidates in the
+                # same immutable snapshot so the decision remains replayable.
+                candidates = tuple(
+                    [
+                        candidate.model_copy(
+                            update={
+                                "preflight_block": R.CONFIG_UNAVAILABLE,
+                                "capacities": (),
+                            }
+                        )
+                        if candidate.preflight_block is None
+                        and not await readiness.allows(session, candidate)
+                        else candidate
+                        for candidate in candidates
+                    ]
+                )
             snapshot = PlanningSnapshot(
                 tenant_id=actor.tenant_id,
                 observed_at=now,
