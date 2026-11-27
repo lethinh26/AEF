@@ -12,7 +12,9 @@ function upstream(path: string): URL {
 }
 
 export async function observerRead<T>(incoming: Pick<Headers, "get" | "has">, path: string): Promise<T | null> {
-  if (!reads.has(path)) return null;
+  const qualityId = path.startsWith("/v1/sources/") && path.endsWith("/quality")
+    ? path.slice("/v1/sources/".length, -"/quality".length) : "";
+  if (!reads.has(path) && !uuid.test(qualityId)) return null;
   const headers = new Headers();
   if (incoming.has("Authorization") || incoming.has("X-AEO-Tenant")) {
     const authorization = incoming.get("Authorization");

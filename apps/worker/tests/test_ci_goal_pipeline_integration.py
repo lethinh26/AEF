@@ -9,6 +9,8 @@ from uuid import UUID, uuid4
 import boto3
 import httpx
 import pytest
+from aeo_api.auth import AccessContext
+from aeo_api.routes.sources import get_source_quality
 from aeo_contracts.ci_metrics import CI_SUCCESS_SOURCE
 from aeo_contracts.goals import GoalSpec
 from aeo_github import GitHubClient
@@ -20,6 +22,7 @@ from aeo_platform.models import Asset, Observation, Organization, SourceConnecti
 from aeo_platform.object_store import ArtifactStore
 from aeo_worker import github_sync
 from botocore.config import Config
+from fastapi import Response
 from sqlalchemy import text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -178,6 +181,15 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
             goal_id = UUID(created["metadata"]["id"])
         assert not created["health"]["healthy"]
         await github_sync.handle_github_sync({"source_connection_id": str(source)})
+        async with factory() as session:
+            quality = await get_source_quality(
+                source, session, Response(), AccessContext(tenant, owner)
+            )
+            assert quality["poll"]["status"] == "valid"
+            assert quality["poll"]["receipt"]["fetched"] == 4
+            assert quality["poll"]["receipt"]["inserted"] == 4
+            assert quality["poll"]["receipt"]["collection_counts"]["repository_snapshot"] == 1
+            assert quality["lag"]["valid_lag_count"] == 4
         sweep = await collect_goal_ci_measurements(factory, now=datetime.now(UTC))
         assert sweep.recorded == 2 and sweep.failed == 0
         async with factory.begin() as session:
@@ -222,6 +234,14 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
             "updated_at": datetime.now(UTC).isoformat(),
         }
         await github_sync.handle_github_sync({"source_connection_id": str(source)})
+        async with factory() as session:
+            quality = await get_source_quality(
+                source, session, Response(), AccessContext(tenant, owner)
+            )
+            assert quality["poll"]["status"] == "valid"
+            assert quality["poll"]["receipt"]["inserted"] == 1
+            assert quality["poll"]["receipt"]["duplicates"] == 3
+            assert quality["poll"]["receipt"]["duplicate_fraction"] == 0.75
         changed = await collect_goal_ci_measurements(factory, now=datetime.now(UTC))
         assert changed.recorded == 2 and changed.failed == 0
         async with factory.begin() as session:

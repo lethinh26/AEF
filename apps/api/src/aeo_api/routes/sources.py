@@ -15,14 +15,15 @@ from aeo_platform.idempotency import (
     complete_idempotency,
     request_hash,
 )
-from aeo_platform.models import Asset, Observation, SourceConnection
+from aeo_platform.models import Asset, Observation, SourceConnection, SourceCursor
 from aeo_platform.object_store import ArtifactStore
 from aeo_platform.source_jobs import queue_due_github_syncs
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aeo_api.auth import LOCAL_ACCESS, Access, require_local_observer
+from aeo_api.source_quality import LAG_SAMPLE_LIMIT, lag_quality, poll_quality, source_freshness
 
 router = APIRouter(prefix="/v1", tags=["sources", "evidence"])
 
@@ -44,7 +45,8 @@ def _has_unknown_retry_deadline(source: SourceConnection) -> bool:
 
 @router.get("/sources")
 async def list_sources(
-    session: Annotated[AsyncSession, Depends(get_session)], access: Access = LOCAL_ACCESS,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     if access.local:
         async with session.begin():
@@ -86,7 +88,8 @@ async def list_sources(
                 "retry_after_at": connection.retry_after_at,
                 "last_error_code": connection.last_error_code,
                 "credential_required": (
-                    access.local and not bool(settings.github_token_value)
+                    access.local
+                    and not bool(settings.github_token_value)
                     and connection.external_id not in settings.github_public_repositories
                 ),
             }
@@ -96,10 +99,78 @@ async def list_sources(
         "repositories": sources,
         "github_credential_configured": access.local and bool(settings.github_token_value),
         "github_public_repositories": settings.github_public_repositories if access.local else [],
-        "sync_available": access.local and bool(settings.github_token_value or settings.github_public_repositories),
+        "sync_available": access.local
+        and bool(settings.github_token_value or settings.github_public_repositories),
         "local_observer": access.local,
         "sync_interval_seconds": settings.github_sync_interval_seconds,
         "mode": "read_only",
+    }
+
+
+@router.get("/sources/{source_id}/quality")
+async def get_source_quality(
+    source_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    response: Response,
+    access: Access = LOCAL_ACCESS,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    # One statement gives cursor, connection, database time and a bounded
+    # observation sample the same statement snapshot and authorization scope.
+    key = SourceConnection.provider + ":" + SourceConnection.external_id
+    recent = (
+        select(Observation.occurred_at, Observation.observed_at, Observation.id)
+        .where(
+            Observation.tenant_id == SourceConnection.tenant_id,
+            Observation.asset_id == SourceConnection.asset_id,
+            Observation.source_key == key,
+            Observation.status == "accepted",
+            access.observation_scope(),
+        )
+        .order_by(Observation.observed_at.desc(), Observation.id)
+        .limit(LAG_SAMPLE_LIMIT + 1)
+        .correlate(SourceConnection)
+        .lateral("recent")
+    )
+    rows = (
+        await session.execute(
+            select(
+                SourceConnection,
+                SourceCursor.cursor,
+                func.statement_timestamp(),
+                recent.c.occurred_at,
+                recent.c.observed_at,
+            )
+            .select_from(SourceConnection)
+            .outerjoin(
+                SourceCursor,
+                (SourceCursor.tenant_id == SourceConnection.tenant_id)
+                & (SourceCursor.source_key == key),
+            )
+            .outerjoin(recent, true())
+            .where(
+                SourceConnection.id == source_id,
+                SourceConnection.tenant_id == access.tenant_id,
+                SourceConnection.provider == "github",
+                access.asset_scope(SourceConnection.asset_id),
+            )
+            .order_by(recent.c.observed_at.desc().nulls_last(), recent.c.id)
+        )
+    ).all()
+    if not rows:
+        raise HTTPException(404, "Source not found", headers={"Cache-Control": "no-store"})
+    source, cursor, now, _, _ = rows[0]
+    poll = poll_quality(cursor, source.last_sync_completed_at, now)
+    timestamps = [(row[3], row[4]) for row in rows if row[4] is not None]
+    return {
+        "source_id": str(source.id),
+        "repository": source.external_id,
+        "as_of": now,
+        "sync_status": source.sync_status,
+        "freshness": source_freshness(source, now, poll["status"] == "valid"),
+        "poll": poll,
+        "lag": lag_quality(timestamps, now),
+        "completeness_verified": False,
     }
 
 
@@ -132,7 +203,10 @@ async def sync_github_sources(
             else settings.github_public_repositories
         )
         for source in connections:
-            if source.external_id in allowed_repositories and getattr(source, "status", None) == "error":
+            if (
+                source.external_id in allowed_repositories
+                and getattr(source, "status", None) == "error"
+            ):
                 if _has_unknown_retry_deadline(source):
                     # Explicit operator Sync acknowledges an unknown upstream
                     # cooldown after a worker died before persisting its deadline.
@@ -142,7 +216,9 @@ async def sync_github_sources(
                 source.next_sync_at = datetime.now(UTC)
                 source.last_error_code = None
         queued = await queue_due_github_syncs(
-            session, force=True, allowed_repositories=allowed_repositories,
+            session,
+            force=True,
+            allowed_repositories=allowed_repositories,
             tenant_id=LOCAL_ORGANIZATION_ID,
         )
         requires_credential = [
@@ -156,7 +232,9 @@ async def sync_github_sources(
             "source_ids": [str(source_id) for source_id in queued],
             "requires_credential": requires_credential,
         }
-        complete_idempotency(record, response_status=status.HTTP_202_ACCEPTED, response_body=response)
+        complete_idempotency(
+            record, response_status=status.HTTP_202_ACCEPTED, response_body=response
+        )
     return response
 
 
@@ -218,7 +296,8 @@ async def list_observations(
 
 @router.get("/observations/{observation_id}")
 async def get_observation(
-    observation_id: UUID, session: Annotated[AsyncSession, Depends(get_session)],
+    observation_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_session)],
     access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     observation = await session.scalar(
@@ -258,7 +337,9 @@ async def get_observation(
         if isinstance(safe_payload, dict) and "html_url" in safe_payload:
             safe_payload["html_url"] = safe_github_evidence_url(payload.get("html_url"), redactor)
     except ValueError as error:
-        raise HTTPException(status_code=503, detail="Observation payload cannot be safely displayed") from error
+        raise HTTPException(
+            status_code=503, detail="Observation payload cannot be safely displayed"
+        ) from error
     return {
         "id": str(observation.id),
         "source_key": observation.source_key,

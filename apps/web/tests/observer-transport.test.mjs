@@ -50,6 +50,20 @@ test("explicit anonymous local read remains subject to the API and unavailable i
   assert.equal(fetch.mock.callCount(), 1);
 });
 
+test("source quality permits one exact UUID-bound read", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.pathname, `/v1/sources/${tenant}/quality`);
+    assert.equal(url.search, "");
+    assert.equal(options.headers.get("Authorization"), identity.Authorization);
+    return Response.json({ source_id: tenant });
+  });
+  assert.deepEqual(await observerRead(new Headers(identity), `/v1/sources/${tenant}/quality`), { source_id: tenant });
+  for (const path of ["/v1/sources/../quality", `/v1/sources/${tenant}/quality?tenant=forged`, "/v1/sources/not-a-uuid/quality"]) {
+    assert.equal(await observerRead(new Headers(identity), path), null);
+  }
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
 test("legacy local mutations reject any supplied identity and cross-origin requests", async t => {
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("unexpected"); });
   for (const headers of [identity, { Authorization: "" }, { "X-AEO-Tenant": tenant },

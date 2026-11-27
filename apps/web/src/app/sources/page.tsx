@@ -122,6 +122,7 @@ export default async function SourcesPage() {
                   <small>Last sync: {formatDate(source.last_sync_completed_at)}</small>
                   {requiresManualRetry(source) ? <small className="error-copy">Manual retry required: verify GitHub&apos;s reset window before syncing again.</small> : isFuture(source.retry_after_at) ? <small>GitHub retry not before: {formatDate(source.retry_after_at)}</small> : null}
                   {source.last_error_code ? <small className="error-copy">{source.last_error_code}</small> : null}
+                  <Link className="panel-link" href={`/sources/${source.id}`}>Quality and lag →</Link>
                 </div>
               </article>
             ))}

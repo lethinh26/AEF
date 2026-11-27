@@ -54,6 +54,33 @@ GitHub observation payloads are serialized canonically, stored under content-der
 
 Theo dõi: availability của source, lag p50/p95, event loss estimate, duplicate rate, parse fail %, redaction coverage, schema drift, missing inventory, false attribution. Nếu nguồn critical bị mất hoặc metric quá cũ, downgrade Goal theo policy; không tự hành động ghi dựa trên dữ liệu suy đoán.
 
+**Implemented reporting slice (2026-11-27).** The read-only
+`GET /v1/sources/{source_id}/quality` endpoint and `/sources/{id}`
+dashboard use the actual stored GitHub polling cursor and connection.
+The cursor v2 receipt must match the completed sync timestamp, four
+collection counts plus the repository snapshot, and inserted + duplicate
+counts. Missing/unsupported/inconsistent receipts are unavailable, never
+interpreted as zero or fresh. Poll age uses a descriptive threshold of
+twice the configured interval, not a production SLO.
+
+One PostgreSQL statement scopes the connection and the latest 200 accepted
+observations to the current tenant, source key, asset and observation ACL.
+Nearest-rank p50/p95 measure event time to observation time; missing,
+negative or future timestamps are counted separately. The sample is
+bounded and explicitly not a completeness watermark. A stored cursor's
+source-level counts are operational metadata from the known GitHub
+public/internal normalization path, not counts of restricted observation
+bodies. No raw cursor or credential is returned. Source-filtered
+observation reads also require exact source key and asset.
+
+Verification: 21 tests passed including the existing actual
+PostgreSQL/S3 CI-to-goal ingestion fixture, where a second poll persisted
+one new observation and three duplicates. Other tests exclude sibling,
+denied, foreign and restricted observations and exercise cursor validation
+and ACL revocation. The remote GitHub response is controlled. Upstream
+event loss, parser error and redaction coverage, external schema drift,
+inventory quality and causal attribution are not measured by this slice.
+
 ## 6. Sensitivity and data minimization
 
 - Mask secrets qua nhiều bước: source connector, central redaction, log sink.

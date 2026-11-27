@@ -49,3 +49,21 @@ Một AEO “tự chủ” thất bại nếu ping 50 lần/ngày. Nhóm theo in
 ## 9. Capacity planning
 
 Model concurrency, sandbox pools, CI queues, artifact storage, Postgres growth, logs retention; stress test peak webhook burst và 10 parallel missions. Dùng SLO data để quyết định thêm worker chứ không mặc định scale out mọi service.
+
+## 10. Current measured reporting boundary (2026-11-27)
+
+Source quality detail uses the persisted polling receipt, current connection
+state and an ACL-scoped bounded recent observation sample to report lag
+p50/p95, duplicate fraction, freshness and timestamp exclusions. See
+`03_Intelligence/02_Ingestion_and_Observability.md` for the precise
+population and fixture evidence. Provider audit receipts and the Goal
+economics panel expose accounted charges and held reservations, not
+externally reconciled bills. Portfolio/mission/approval/outcome pages
+expose durable decision and execution state.
+
+The observer server-rendered pages preserve the authenticated tenant and
+bearer pair; legacy local-only mutations reject shared identity rather
+than silently using the operator's local credentials. API availability and
+actual empty data are distinct UI states. These reports do not establish
+production tracing, an SLO baseline, a security error-budget freeze loop,
+alert delivery, a complete host inventory, or measured burst capacity.
