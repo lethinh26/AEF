@@ -346,6 +346,8 @@ def test_production_factory_wires_real_permit_store_without_network():
         registered_tools=(h.tool,),
     )
     assert isinstance(runtime.tools.authorizations, PostgresToolAuthorizationFactory)
+    assert runtime.tools.authorizations.require_resource_lease
+    assert runtime.authority.policy.require_resource_lease
     assert isinstance(runtime.transport, PinnedHTTPSTransport)
     assert runtime.broker.authority is runtime.authority is runtime.ledger.authority
     assert not h.vault.calls

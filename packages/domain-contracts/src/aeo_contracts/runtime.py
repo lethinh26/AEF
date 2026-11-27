@@ -35,6 +35,14 @@ class RuntimeBinding(FrozenContract):
     provider_id: ProviderName
     provider_version: Version
     profile_digest: Digest
+    resource_lease_id: UUID | None = None
+    resource_lease_fence: Version | None = None
+
+    @model_validator(mode="after")
+    def paired_resource_fence(self):
+        if (self.resource_lease_id is None) != (self.resource_lease_fence is None):
+            raise ValueError("Resource lease ID and fence must be supplied together")
+        return self
 
     @property
     def tenant_id(self) -> UUID:

@@ -135,9 +135,12 @@ An unavailable DB cannot grant execution. The trusted runtime must carry
 these exact lease pins, call this in the same transaction before every
 provider budget claim and tool permit mint/claim, and continuously observe
 its execution fence/cancellation. Do not accept lease booleans or fence
-identifiers from the model. This package does not edit existing runtime
-bindings, PEPs, worker dispatch or credentials. They must be wired before
-claiming real lease-enforced execution.
+identifiers from the model. The native runtime production composition now
+requires both lease pins and checks them on provider admission/budget
+claim, tool permit authorization/claim and execution polling. The local
+PostgreSQL/Git/Docker fixture exercises that boundary. Worker dispatch,
+heartbeat supervision, durable checkpoints and independent stop
+reconciliation are still required.
 
 `heartbeat_resource_lease(session, actor=runtime_principal, lease_id=...,
 fence=...)` renews only an unexpired, valid ACTIVE lease, bounded by the
@@ -218,8 +221,9 @@ drift and oversized-queue rotation.
 
 D-02/D-03 have durable decision/greedy scheduling implementations; D-04
 has actual resource ownership lease lifecycle and ledger capacity integration
-but requires mandatory runtime/worker fencing, real stop/reconciliation
-adapters and actual action reservations for execution. D-05 has the durable
+and the native runtime factory enforces lease fencing and action
+reservations. Real worker supervision and stop/reconciliation adapters
+remain open. D-05 has the durable
 attention queue/acknowledgement, not UI/notification/owner arbitration.
 D-06 has deterministic counterfactual replay and explicit uncertainty, not
 calibrated empirical value estimates. Live rate-limit/CI backpressure,

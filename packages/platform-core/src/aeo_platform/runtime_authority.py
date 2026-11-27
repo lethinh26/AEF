@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from aeo_platform.governance import evaluate_eligibility
 from aeo_platform.missions import get_mission
 from aeo_platform.models import Goal, Organization
+from aeo_platform.portfolio import resource_lease_current
 from aeo_platform.provider_probe import SecretResolver
 from aeo_platform.provider_transport import (
     DNSResolver,
@@ -116,8 +117,12 @@ class LiveRuntimePolicySource:
 
     load_runtime_snapshot: SnapshotLoader
     providers: ProviderGrantSource
+    require_resource_lease: bool = False
 
     async def load(self, session: AsyncSession, binding: RuntimeBinding):
+        if self.require_resource_lease or binding.resource_lease_id is not None:
+            if not await ResourceLeaseFence(binding).current(session):
+                return None
         state = await self.load_runtime_snapshot(
             session,
             actor=binding.principal,
@@ -130,6 +135,25 @@ class LiveRuntimePolicySource:
             return None
         provider = await self.providers.resolve(session, binding)
         return (snapshot, provider) if provider is not None else None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class ResourceLeaseFence:
+    """Check persisted scheduler ownership in the same admission transaction."""
+
+    binding: RuntimeBinding
+
+    async def current(self, session: AsyncSession) -> bool:
+        binding = self.binding
+        if binding.resource_lease_id is None or binding.resource_lease_fence is None:
+            return False
+        return await resource_lease_current(
+            session,
+            actor=binding.principal,
+            mission_id=binding.mission_id,
+            lease_id=binding.resource_lease_id,
+            fence=binding.resource_lease_fence,
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False)

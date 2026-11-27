@@ -31,7 +31,8 @@ def create_native_runtime(
     RuntimeBinding and classified task when invoking the service.
     """
     authority = PostgresRuntimeAuthority(
-        sessions, LiveRuntimePolicySource(load_runtime_snapshot, provider_grants)
+        sessions,
+        LiveRuntimePolicySource(load_runtime_snapshot, provider_grants, require_resource_lease=True),
     )
     ledger = PostgresRuntimeLedger(sessions, authority)
     return NativeRuntime(
@@ -40,7 +41,7 @@ def create_native_runtime(
         ledger=ledger,
         tools=RuntimeToolGateway(
             RuntimeToolRegistry(registered_tools),
-            PostgresToolAuthorizationFactory(sessions),
+            PostgresToolAuthorizationFactory(sessions, require_resource_lease=True),
             authority,
             ledger,
         ),

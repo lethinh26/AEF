@@ -13,7 +13,10 @@ contact providers or read credentials.
 The scheduler calls `await runtime.run(binding, task)` with an authenticated
 `RuntimeBinding` and a `RuntimeTask` assembled by a trusted context collector.
 The binding pins the run, mission, goal and asset IDs; principal; plan,
-warrant, policy and authority epoch; provider identity, version and digest.
+warrant, policy and authority epoch; provider identity, version and digest;
+the exact claimed resource lease ID and monotonic fence. The production
+factory denies absent or stale lease pins. The scheduler claim and heartbeat
+remain the responsibility of a trusted worker supervisor.
 The caller must not supply model-generated authorization, run IDs, data
 classification, or provider configuration. Only an active, current
 EXECUTING mission is admitted. The outcome is a transient candidate or a
@@ -61,6 +64,12 @@ derived from the trusted run ID and turn forbid replay. Provider credentials
 remain within the broker and transport. The existing strict HTTPS transport
 retains its 4 KiB probe default; the runtime explicitly opts in to a 128 KiB
 upper request bound, narrowed by each grant.
+
+Provider admission and budget claim check the live resource lease in the
+same database transaction. Tool permit authorization, atomic claim and
+execution polling also check the persisted lease. The optional low-level
+adapters without a lease are retained for isolated tests and must not be
+used as an alternative production composition.
 
 The native protocol accepts one choice and at most one native function call
 per turn, exact model name, strict object arguments, matching call IDs and
@@ -130,3 +139,14 @@ API routes, mint external credentials, configure a vault or attest Docker.
 Live provider TLS compatibility, external billing reconciliation, physical
 provider region/retention assurances and real isolated tool acceptance
 require separate authorized deployment validation.
+
+Lease-fence regression (2026-11-27): the combined native-runtime, resource-
+lease and Git workspace suites passed 64/64 on disposable PostgreSQL and
+real Git/Docker, with controlled provider responses. Three lease-loss cases
+cover provider response, permit claim and execution polling; the workspace
+test carries a claimed scheduler lease. A previous combined run had one
+intermittent TOOL_DENIED in the existing composed runtime test (63 passed);
+that test passed alone and the full rerun passed. Root cause was not
+established; diagnostic metadata is retained on future assertion failure.
+No TTL or policy relaxation was made. This is not proof of supervised
+worker heartbeat, physical stop or process-loss recovery.

@@ -23,7 +23,7 @@ from aeo_platform.authority_gateway import PostgresAuthorizationStore
 from aeo_platform.authority_models import AuthorityPermit
 from aeo_platform.budgets import get_budget_reservation
 from aeo_platform.governance import GatewayAuthorizer
-from aeo_platform.runtime_authority import RuntimeDenied
+from aeo_platform.runtime_authority import ResourceLeaseFence, RuntimeDenied
 
 
 class ToolExecutionResult(BaseModel):
@@ -189,6 +189,7 @@ class PostgresToolAuthorization:
 @dataclass(frozen=True, slots=True, repr=False)
 class PostgresToolAuthorizationFactory:
     sessions: async_sessionmaker[AsyncSession]
+    require_resource_lease: bool = False
 
     def open(
         self,
@@ -205,5 +206,10 @@ class PostgresToolAuthorizationFactory:
             authenticated_principal=binding.principal,
             operation_id=operation_id,
             runtime_facts_resolver=_BoundFacts(request, arguments, adapter),
+            execution_fence=(
+                ResourceLeaseFence(binding)
+                if self.require_resource_lease or binding.resource_lease_id is not None
+                else None
+            ),
         )
         return PostgresToolAuthorization(self.sessions, store, GatewayAuthorizer(store))

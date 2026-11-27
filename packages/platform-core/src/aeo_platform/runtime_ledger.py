@@ -67,6 +67,10 @@ def _audit(
             "provider_id": binding.provider_id,
             "provider_version": binding.provider_version,
             "profile_digest": binding.profile_digest,
+            "resource_lease_id": (
+                str(binding.resource_lease_id) if binding.resource_lease_id is not None else None
+            ),
+            "resource_lease_fence": binding.resource_lease_fence,
             **details,
         },
     )

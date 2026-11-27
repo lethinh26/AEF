@@ -84,6 +84,10 @@ class RuntimeFactsResolver(Protocol):
     ) -> RuntimeFacts | None: ...
 
 
+class ExecutionFence(Protocol):
+    async def current(self, session: AsyncSession) -> bool: ...
+
+
 @dataclass(frozen=True)
 class _Resolved:
     state: ActionState
@@ -151,11 +155,13 @@ class PostgresAuthorizationStore:
         authenticated_principal: Principal,
         operation_id: UUID,
         runtime_facts_resolver: RuntimeFactsResolver | None,
+        execution_fence: ExecutionFence | None = None,
     ):
         self._sessions = session_factory
         self._principal = authenticated_principal
         self._operation_id = operation_id
         self._resolver = runtime_facts_resolver
+        self._execution_fence = execution_fence
 
     def _matches_actor(self, request: ActionRequest) -> bool:
         return request.principal == self._principal
@@ -184,6 +190,8 @@ class PostgresAuthorizationStore:
         tenant = self._principal.tenant_id
         global_row, local = await lock_authority(session, tenant, tenant_optional=True)
         if local is None:
+            return None
+        if self._execution_fence is not None and not await self._execution_fence.current(session):
             return None
         current_permit = await self._existing_permit(session)
         if permit_row is None and current_permit is not None:
@@ -652,6 +660,8 @@ class PostgresAuthorizationStore:
                             + timedelta(seconds=mission.spec.resources.max_elapsed_seconds)
                         )
                     )
+                    if current and self._execution_fence is not None:
+                        current = await self._execution_fence.current(session)
                     if not current:
                         row.state = "cancel_requested"
                         await _audit(

@@ -6,6 +6,7 @@ import os
 
 import pytest
 from aeo_contracts.budgets import ReservationStatus
+from aeo_contracts.missions import MissionState
 from aeo_contracts.runtime import RuntimeReason
 from aeo_contracts.verification import VerificationResult
 from aeo_platform.authority_gateway import load_runtime_snapshot
@@ -33,9 +34,9 @@ from aeo_platform.workspace_tools import (
 )
 from runtime_test_fixtures import configuration
 from sqlalchemy import select
-from test_authority_integration import authority, ledger  # noqa: F401
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
 from test_git_workspace import BASE_SCRIPT, FIXED_SCRIPT, call, local_repository  # noqa: F401
+from test_portfolio_integration import authority, ledger, portfolio  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("AEO_TEST_DATABASE_URL"),
@@ -45,21 +46,30 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.asyncio
 async def test_real_workspace_gateway_and_protected_verifier(
-    authority,  # noqa: F811
+    portfolio,  # noqa: F811
     local_repository,  # noqa: F811
     cli_executor,  # noqa: F811
 ):
     root, git, commit, loader = local_repository
+    auth = portfolio.authority
     # Use a fresh synthetic fixture's actual commit before its real lifecycle
     # and warrant are persisted, never mutate another mission's authority.
-    authority.ledger.spec = authority.ledger.spec.model_copy(
+    auth.ledger.spec = auth.ledger.spec.model_copy(
         update={
-            "target": authority.ledger.spec.target.model_copy(update={"base_commit": commit}),
+            "target": auth.ledger.spec.target.model_copy(update={"base_commit": commit}),
         }
     )
-    authority.proposed = authority.proposed.model_copy(update={"base_commit": commit})
-    mission = await authority.executing()
-    sessions = authority.ledger.sessions
+    auth.proposed = auth.proposed.model_copy(update={"base_commit": commit})
+    portfolio.candidates[auth.proposed.id] = (auth.ledger, auth.proposed)
+    await portfolio.approve_all()
+    await portfolio.configure()
+    tick = await portfolio.tick()
+    resource_lease = await portfolio.lease(tick.decision.outcomes[0].lease_id)
+    assert (await portfolio.claim(resource_lease)).newly_claimed
+    mission = await auth.ledger.current()
+    for state in (MissionState.PLANNING, MissionState.EXECUTING):
+        mission = (await auth.ledger.transition(mission, state)).mission
+    sessions = auth.ledger.sessions
     async with sessions() as session, session.begin():
         loaded = await load_runtime_snapshot(
             session,
@@ -78,7 +88,15 @@ async def test_real_workspace_gateway_and_protected_verifier(
         max_steps=10,
         max_elapsed_seconds=100,
     )
-    policy = LiveRuntimePolicySource(load_runtime_snapshot, ProtectedProviderRegistry((provider,)))
+    binding = binding.model_copy(
+        update={
+            "resource_lease_id": resource_lease.id,
+            "resource_lease_fence": resource_lease.fence,
+        }
+    )
+    policy = LiveRuntimePolicySource(
+        load_runtime_snapshot, ProtectedProviderRegistry((provider,)), require_resource_lease=True
+    )
     live = PostgresRuntimeAuthority(sessions, policy)
     registry = LocalRepositoryRegistry(
         (LocalRepository(binding.tenant_id, binding.asset_id, loader),)
@@ -100,7 +118,7 @@ async def test_real_workspace_gateway_and_protected_verifier(
                 ),
             )
         ),
-        PostgresToolAuthorizationFactory(sessions),
+        PostgresToolAuthorizationFactory(sessions, require_resource_lease=True),
         live,
         PostgresRuntimeLedger(sessions, live),
     )
@@ -141,7 +159,7 @@ async def test_real_workspace_gateway_and_protected_verifier(
         workspace.baseline,
         cli_executor,
         runtime_binding=binding,
-        owner=authority.owner,
+        owner=auth.owner,
     )
     verification_binding = verification_binding.model_copy(
         update={"artifact_digest": workspace.digest}

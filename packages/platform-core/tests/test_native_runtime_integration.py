@@ -301,7 +301,10 @@ async def test_composed_real_authority_permit_and_budget_roundtrip(authority):  
         ),
     )
     result = await h.run()
-    assert result.reason == RuntimeReason.CANDIDATE
+    assert result.reason == RuntimeReason.CANDIDATE, [
+        {key: row.details.get(key) for key in ("phase", "reason", "decision_id", "permit_id")}
+        for row in await db.audits()
+    ]
     assert len(h.tool.executions) == 1
     rows = await db.reservations()
     assert len(rows) == 3 and all(row.status == ReservationStatus.SETTLED for row in rows)
