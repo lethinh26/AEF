@@ -7,12 +7,18 @@ automatically replayed after an uncertain result.
 
 from dataclasses import dataclass
 from datetime import timedelta
+from enum import StrEnum
 from uuid import UUID, uuid4, uuid5
 
 from aeo_contracts.governance import Principal, PrincipalType, WarrantStatus, contract_digest
 from aeo_contracts.missions import MissionState
 from aeo_contracts.portfolio import LeaseState
-from aeo_contracts.providers import ProviderProbeResult, ProviderProfile, parse_provider_profile
+from aeo_contracts.providers import (
+    ProbeReason,
+    ProviderProbeResult,
+    ProviderProfile,
+    parse_provider_profile,
+)
 from aeo_contracts.runtime import ApprovedProvider, InvocationGrant, RuntimeBinding
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -29,7 +35,9 @@ from aeo_platform.authority import (
     database_clock,
     effective_epoch,
     lock_authority,
+    require_transaction,
 )
+from aeo_platform.models import AuditEvent
 from aeo_platform.portfolio import _current_config, _scheduler_actor, get_resource_lease
 from aeo_platform.provider_models import (
     ProviderCurrent,
@@ -38,6 +46,77 @@ from aeo_platform.provider_models import (
     ProviderProfileVersion,
 )
 from aeo_platform.provider_probe import ProviderProbe
+
+
+class ProviderSetupOperation(StrEnum):
+    CREATE = "provider.create"
+    REVISE = "provider.revise"
+
+
+async def record_provider_profile_denial(
+    session: AsyncSession, *, actor: Principal, operation: ProviderSetupOperation
+) -> bool:
+    """Record only attributable validation failures, never submitted profile data.
+
+    The caller owns a fresh transaction after any rejected mutation has rolled
+    back. The membership lookup locks the active user, organization and
+    membership rows; this is attribution, not permission to configure providers.
+    """
+    require_transaction(session)
+    if not isinstance(operation, ProviderSetupOperation):
+        raise ValueError("Invalid provider setup operation")
+    if actor.type is not PrincipalType.HUMAN_USER or (
+        await active_member_role(session, actor.tenant_id, actor.id) is None
+    ):
+        return False
+    attempt_id = uuid4()
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            tenant_id=actor.tenant_id,
+            actor=f"{actor.type.value}:{actor.id}",
+            action="provider.profile.denied",
+            resource_type="governance",
+            resource_id=str(attempt_id),
+            correlation_id=attempt_id,
+            outcome="denied",
+            reason_code=ProbeReason.INVALID_PROFILE.value,
+            details={"operation": operation.value},
+        )
+    )
+    await session.flush()
+    return True
+
+
+_SSRF_DENIALS = frozenset(
+    {ProbeReason.ENDPOINT_DENIED, ProbeReason.UNSAFE_ADDRESS, ProbeReason.REDIRECT_DENIED}
+)
+
+
+async def _record_probe_completion(session, actor, attempt_id, profile, result):
+    # Retain the existing completion event/receipt semantics, but distinguish
+    # SSRF policy denials from an ordinary completed probe. Never include the
+    # URL, DNS answers, credential, secret refs or even the submitted name.
+    denied = result.reason in _SSRF_DENIALS
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            tenant_id=actor.tenant_id,
+            actor=f"{actor.type.value}:{actor.id}",
+            action="provider.probe.completed",
+            resource_type="governance",
+            resource_id=str(attempt_id),
+            correlation_id=attempt_id,
+            outcome="denied" if denied else "recorded",
+            reason_code=result.reason.value if denied else None,
+            details={
+                "version": profile.version,
+                "profile_digest": contract_digest(profile),
+                "reason": result.reason.value,
+            },
+        )
+    )
+    await session.flush()
 
 
 async def _admin(session: AsyncSession, actor: Principal):
@@ -294,7 +373,6 @@ class AuthorizedProbeRunner:
                 "provider.probe.intent",
                 attempt_id,
                 {
-                    "provider_id": provider_id,
                     "version": version,
                     "profile_digest": contract_digest(profile),
                 },
@@ -320,13 +398,7 @@ class AuthorizedProbeRunner:
                 raise AuthorityError(AuthorityErrorCode.CONFLICT)
             attempt.completed_at = await database_clock(session)
             attempt.result = result.model_dump(mode="json")
-            await _audit(
-                session,
-                actor,
-                "provider.probe.completed",
-                attempt_id,
-                {"provider_id": provider_id, "version": version, "reason": result.reason.value},
-            )
+            await _record_probe_completion(session, actor, attempt_id, profile, result)
             return _receipt(attempt)
 
 

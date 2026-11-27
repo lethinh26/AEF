@@ -1,5 +1,6 @@
 """Admin-only provider profile management; credentials are never HTTP inputs."""
 
+from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -16,14 +17,17 @@ from aeo_platform.idempotency import (
 )
 from aeo_platform.provider_registry import (
     AuthorizedProbeRunner,
+    ProviderSetupOperation,
     get_provider,
     list_providers,
     publish_invocation_grant,
     publish_provider,
+    record_provider_profile_denial,
     revoke_provider,
 )
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aeo_api.auth import Access
@@ -46,6 +50,23 @@ def _profile(value):
         raise HTTPException(
             422, "Invalid provider profile; submit secret references only"
         ) from None
+
+
+@asynccontextmanager
+async def _audit_profile_validation(session, actor, operation):
+    """Commit a metadata-only denial after validation or mutation rollback."""
+    try:
+        yield
+    except HTTPException as error:
+        if error.status_code == 422:
+            try:
+                async with session.begin():
+                    await record_provider_profile_denial(session, actor=actor, operation=operation)
+            except (AuthorityError, SQLAlchemyError):
+                # Do not acknowledge a recorded denial if persistence failed,
+                # or expose a DB error that could contain bound parameters.
+                raise HTTPException(503, "Provider audit unavailable") from None
+        raise
 
 
 def _version(value):
@@ -92,16 +113,18 @@ async def index(access: Access, session: Session):
 
 @router.post("")
 async def create(body: dict[str, Any], access: Access, session: Session, key: Key):
-    actor, profile = human(access), _profile(body)
-    return await _mutation(
-        session,
-        actor,
-        key,
-        "provider.create",
-        profile.model_dump(mode="json"),
-        lambda: publish_provider(session, actor=actor, profile=profile, expected_version=0),
-        lambda: get_provider(session, actor=actor, provider_id=profile.id),
-    )
+    actor = human(access)
+    async with _audit_profile_validation(session, actor, ProviderSetupOperation.CREATE):
+        profile = _profile(body)
+        return await _mutation(
+            session,
+            actor,
+            key,
+            "provider.create",
+            profile.model_dump(mode="json"),
+            lambda: publish_provider(session, actor=actor, profile=profile, expected_version=0),
+            lambda: get_provider(session, actor=actor, provider_id=profile.id),
+        )
 
 
 @router.post("/test")
@@ -140,19 +163,23 @@ async def revise(
     key: Key,
     if_match: Annotated[str | None, Header()] = None,
 ):
-    profile = _profile(body)
-    if profile.id != provider_id:
-        raise HTTPException(422, "Provider identity cannot change")
-    version, actor = _version(if_match), human(access)
-    return await _mutation(
-        session,
-        actor,
-        key,
-        "provider.revise",
-        {"profile": profile.model_dump(mode="json"), "version": version},
-        lambda: publish_provider(session, actor=actor, profile=profile, expected_version=version),
-        lambda: get_provider(session, actor=actor, provider_id=provider_id),
-    )
+    actor = human(access)
+    async with _audit_profile_validation(session, actor, ProviderSetupOperation.REVISE):
+        profile = _profile(body)
+        if profile.id != provider_id:
+            raise HTTPException(422, "Provider identity cannot change")
+        version = _version(if_match)
+        return await _mutation(
+            session,
+            actor,
+            key,
+            "provider.revise",
+            {"profile": profile.model_dump(mode="json"), "version": version},
+            lambda: publish_provider(
+                session, actor=actor, profile=profile, expected_version=version
+            ),
+            lambda: get_provider(session, actor=actor, provider_id=provider_id),
+        )
 
 
 @router.post("/{provider_id}/revoke")

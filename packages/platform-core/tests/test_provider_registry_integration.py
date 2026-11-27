@@ -15,7 +15,7 @@ from aeo_contracts.providers import ProviderProfile
 from aeo_platform.authority import AuthorityError, database_clock, effective_epoch, lock_authority
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.db import get_session
-from aeo_platform.models import IdempotencyKey
+from aeo_platform.models import AuditEvent, IdempotencyKey
 from aeo_platform.provider_models import (
     ProviderCurrent,
     ProviderGrantRecord,
@@ -39,8 +39,13 @@ from aeo_platform.runtime_authority import (
 )
 from httpx import ASGITransport, AsyncClient
 from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration
+from sqlalchemy import select
 from test_authority_integration import GovernanceGate, authority  # noqa: F401
 from test_missions_integration import ledger  # noqa: F401
+from test_provider_probe import BASE, HOST, KEY
+from test_provider_probe import FakeDNS as AuditDNS
+from test_provider_probe import FakeSecrets as AuditSecrets
+from test_provider_probe import FakeTransport as AuditTransport
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("AEO_TEST_DATABASE_URL"), reason="Disposable DB required"
@@ -245,3 +250,137 @@ async def test_real_provider_http_admin_cas_and_probe_replay(registry):
                 path + "/revoke", headers={"Idempotency-Key": str(uuid4()), "If-Match": '"1"'}
             )
         ).json()["revoked"]
+
+
+async def test_provider_invalid_profile_denials_commit_without_mutation(registry):
+    a, profile, _, _ = registry
+    app = create_app()
+    access = AccessContext(a.tenant, a.owner.id)
+    app.dependency_overrides[get_access_context] = lambda: access
+
+    async def session():
+        async with a.ledger.sessions() as value:
+            yield value
+
+    app.dependency_overrides[get_session] = session
+    foreign_tenant = uuid4()
+    marker = "http://169.254.169.254/private?credential=synthetic-marker"
+    body = profile.model_dump(mode="json")
+    invalid = {**body, "base_url_secret_ref": marker, "tenant_id": str(foreign_tenant)}
+    headers = {"Idempotency-Key": str(uuid4()), "If-Match": '"1"'}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await client.post("/v1/providers", json=invalid, headers=headers)
+        assert response.status_code == 422 and marker not in response.text
+        access = AccessContext(a.tenant, a.reviewers[0].id)
+        response = await client.patch(f"/v1/providers/{profile.id}", json=invalid, headers=headers)
+        assert response.status_code == 422 and marker not in response.text
+        access = AccessContext(a.tenant, a.owner.id)
+        # Valid shape, but cross-tenant profile is rejected inside _mutation;
+        # the idempotency insert must roll back before denial audit commits.
+        response = await client.post(
+            "/v1/providers", json={**body, "tenant_id": str(foreign_tenant)}, headers=headers
+        )
+        assert response.status_code == 422
+        access = AccessContext(a.tenant, None)
+        assert (
+            await client.post("/v1/providers", json=invalid, headers=headers)
+        ).status_code == 401
+        access = AccessContext(a.tenant, uuid4())
+        assert (
+            await client.post("/v1/providers", json=invalid, headers=headers)
+        ).status_code == 422
+    async with a.ledger.sessions() as db:
+        rows = list(
+            await db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.tenant_id == a.tenant, AuditEvent.action == "provider.profile.denied"
+                )
+            )
+        )
+        assert len(rows) == 3
+        assert sorted((row.actor, row.details["operation"]) for row in rows) == sorted(
+            [
+                (f"human_user:{a.owner.id}", "provider.create"),
+                (f"human_user:{a.owner.id}", "provider.create"),
+                (f"human_user:{a.reviewers[0].id}", "provider.revise"),
+            ]
+        )
+        for row in rows:
+            assert row.reason_code == "invalid_profile" and row.outcome == "denied"
+            assert set(row.details) == {"operation"}
+            assert row.resource_id == str(row.correlation_id)
+        assert not list(
+            await db.scalars(select(ProviderCurrent).where(ProviderCurrent.tenant_id == a.tenant))
+        )
+        assert not list(
+            await db.scalars(
+                select(ProviderProfileVersion).where(ProviderProfileVersion.tenant_id == a.tenant)
+            )
+        )
+        assert not list(
+            await db.scalars(select(IdempotencyKey).where(IdempotencyKey.tenant_id == a.tenant))
+        )
+
+
+@pytest.mark.parametrize(
+    "reason,url,answers,status,calls",
+    [
+        ("endpoint_denied", "http://169.254.169.254/private", (), 200, (1, 0, 0)),
+        ("unsafe_address", BASE, ("93.184.216.34", "169.254.169.254"), 200, (1, 1, 0)),
+        ("redirect_denied", BASE, ("93.184.216.34",), 307, (2, 1, 1)),
+    ],
+)
+async def test_provider_ssrf_denial_audit_is_durable_and_replayed(
+    registry, reason, url, answers, status, calls
+):
+    a, profile, _, _ = registry
+    await a.run(publish_provider, actor=a.owner, profile=profile, expected_version=0)
+    secrets, dns = AuditSecrets(base_url=url), AuditDNS(answers)
+    transport = AuditTransport(ProbeHTTPResponse(status, b"private-response-marker"))
+    runner = AuthorizedProbeRunner(
+        a.ledger.sessions,
+        ProviderProbe(secrets, dns, transport),
+        frozenset({contract_digest(profile)}),
+    )
+    app = create_app()
+    app.state.provider_probe_runner = runner
+    app.dependency_overrides[get_access_context] = lambda: AccessContext(a.tenant, a.owner.id)
+    headers = {"Idempotency-Key": str(uuid4())}
+    body = {"provider_id": profile.id, "version": profile.version}
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://fixture") as client:
+        first = await client.post("/v1/providers/test", json=body, headers=headers)
+        second = await client.post("/v1/providers/test", json=body, headers=headers)
+        assert first.status_code == second.status_code == 200
+        assert first.json() == second.json()
+        assert first.json()["state"] == "completed" and first.json()["result"]["reason"] == reason
+    assert (len(secrets.calls), len(dns.calls), len(transport.calls)) == calls
+    async with a.ledger.sessions() as db:
+        [attempt] = list(
+            await db.scalars(
+                select(ProviderProbeAttempt).where(ProviderProbeAttempt.tenant_id == a.tenant)
+            )
+        )
+        assert attempt.completed_at is not None and attempt.result["reason"] == reason
+        rows = list(
+            await db.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.tenant_id == a.tenant, AuditEvent.correlation_id == attempt.id
+                )
+            )
+        )
+        assert len(rows) == 2
+        by_action = {row.action: row for row in rows}
+        assert set(by_action) == {"provider.probe.intent", "provider.probe.completed"}
+        denied = by_action["provider.probe.completed"]
+        assert denied.outcome == "denied" and denied.reason_code == reason
+        assert denied.actor == f"human_user:{a.owner.id}"
+        assert denied.details == {
+            "version": profile.version,
+            "profile_digest": contract_digest(profile),
+            "reason": reason,
+        }
+        for row in rows:
+            assert all(
+                value not in json.dumps(row.details)
+                for value in (HOST, KEY, url, "secret://", "private-response-marker")
+            )
