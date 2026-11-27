@@ -7,30 +7,43 @@ fixture preflight. All facts are derived from durable records and actual bytes.
 """
 
 import asyncio
+import math
 import re
 from dataclasses import dataclass
 from datetime import timedelta
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
 
 from aeo_contracts.authority import RuntimeFacts
-from aeo_contracts.budgets import BudgetUnits, ReservationStatus, utc_month_start
+from aeo_contracts.budgets import (
+    UNIT_FIELDS,
+    BudgetSettlement,
+    BudgetUnits,
+    ReservationStatus,
+    utc_month_start,
+)
 from aeo_contracts.governance import (
     ActionKind,
     ActionPermit,
     ActionRequest,
     ActionTarget,
     DecisionOutcome,
+    ExecutionOutcome,
     PolicyDecision,
     Principal,
     PrincipalType,
     RiskClass,
     contract_digest,
+    digest_tool_arguments,
 )
 from aeo_contracts.missions import (
     CriterionEvidence,
     DeliveryKind,
     EvidenceResult,
+    GateCheck,
+    MissionOperation,
     MissionState,
+    TransitionCommand,
+    TrustedGateFacts,
     VerificationReport,
 )
 from aeo_contracts.pr_delivery import DeliveryState, PRDeliveryPins
@@ -45,23 +58,30 @@ from aeo_contracts.verification import (
 )
 from sqlalchemy import select
 
-from aeo_platform.authority import database_clock, effective_epoch, lock_authority
+from aeo_platform.authority import database_clock, effective_epoch, lock_authority, persist_decision
 from aeo_platform.authority_gateway import PostgresAuthorizationStore
 from aeo_platform.authority_models import AuthorityApproval, AuthorityDecision, AuthorityPermit
-from aeo_platform.budgets import get_budget_reservation
+from aeo_platform.budget_models import BudgetReservation
+from aeo_platform.budgets import (
+    _locked_accounts,
+    _request_digest,
+    get_budget_reservation,
+    reserve_budget,
+)
 from aeo_platform.git_workspace import (
     MAX_SNAPSHOT_BYTES,
     GitSnapshot,
     GitSnapshotLoader,
     changed_paths,
 )
-from aeo_platform.governance import GatewayAuthorizer
+from aeo_platform.governance import GatewayAuthorizer, evaluate_action
 from aeo_platform.local_git_delivery import CanonicalHead, DisposableGitRemote, derive_head
 from aeo_platform.local_mission_verification import _MAX_EVIDENCE_BYTES, _required
 from aeo_platform.mission_models import MissionCheckpoint, MissionEvent
 from aeo_platform.mission_workspace_custody import WorkspaceCustody, _current, _key, _scope
-from aeo_platform.missions import _checkpoint_view
+from aeo_platform.missions import _checkpoint_view, transition_mission
 from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent
+from aeo_platform.portfolio import request_lease_reconciliation
 from aeo_platform.pr_delivery_models import PRDeliveryIntent
 from aeo_platform.runtime_protocol import sha256_bytes
 from aeo_platform.test_reports import parse_json_bytes, parse_structured_report
@@ -609,15 +629,91 @@ class LocalVerifiedDelivery:
         self.remote.close()
 
     def authorizer(self):
-        return GatewayAuthorizer(
-            PostgresAuthorizationStore(
-                self.custody.sessions,
-                authenticated_principal=self.binding.principal,
-                operation_id=self.pins.operation_id,
-                runtime_facts_resolver=self,
-                execution_fence=self,
-            )
+        return GatewayAuthorizer(self._store())
+
+    def _store(self):
+        return _LocalDeliveryAuthorizationStore(
+            self.custody.sessions,
+            authenticated_principal=self.binding.principal,
+            operation_id=self.pins.operation_id,
+            runtime_facts_resolver=self,
+            execution_fence=self,
         )
+
+    async def wait_for_approval(self):
+        """Advance only for the exact persisted, still-required approval."""
+        return await self._advance(MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL)
+
+    async def enter_delivering(self):
+        """Require live action approval and reserve the actual delivery quote."""
+        return await self._advance(MissionState.WAITING_APPROVAL, MissionState.DELIVERING)
+
+    async def _advance(self, source, target):
+        async with self.custody.sessions.begin() as session:
+            mission, _ = await self._live(session, {source})
+            return await transition_mission(
+                session,
+                actor=self.coordinator,
+                mission_id=self.binding.mission_id,
+                command=TransitionCommand(
+                    operation_id=uuid5(self.pins.operation_id, f"lifecycle:{target.value}"),
+                    expected_row_version=mission.row_version,
+                    target=target,
+                ),
+                resolver=_DeliveryLifecycleGate(self),
+            )
+
+    async def settle_observed(self):
+        """Charge only the exact observed fixture effects; never retry a write."""
+        async with self.custody.sessions.begin() as session:
+            await self._live(session, {MissionState.DELIVERING})
+            permit, hold, settlement = await self._observed_settlement(session)
+        if not await self._store().record_outcome(
+            permit,
+            outcome=ExecutionOutcome.SUCCEEDED,
+            settlement=settlement,
+            result_digest=settlement.evidence_digest,
+        ):
+            raise VerifiedDeliveryDenied("delivery_settlement_denied")
+        async with self.custody.sessions.begin() as session:
+            settled = await get_budget_reservation(
+                session, tenant_id=self.binding.tenant_id, reservation_id=hold.id
+            )
+            if settled is None or settled.settlement != settlement:
+                raise VerifiedDeliveryDenied("delivery_settlement_unconfirmed")
+            return settled
+
+    async def complete_observed(self):
+        """Finish the local fixture only when no outcome measurement is specified.
+
+        Accounting is durable even if the subsequent transition is denied.
+        Keep the allocation pending independent shutdown reconciliation.
+        """
+        settled = await self.settle_observed()
+        if settled.status is not ReservationStatus.SETTLED:
+            raise VerifiedDeliveryDenied("delivery_budget_overrun")
+        async with self.custody.sessions.begin() as session:
+            mission, _ = await self._live(session, {MissionState.DELIVERING})
+            if mission.spec.outcome_measurement is not None:
+                raise VerifiedDeliveryDenied("outcome_scheduler_required")
+            result = await transition_mission(
+                session,
+                actor=self.coordinator,
+                mission_id=self.binding.mission_id,
+                command=TransitionCommand(
+                    operation_id=uuid5(self.pins.operation_id, "lifecycle:completed"),
+                    expected_row_version=mission.row_version,
+                    target=MissionState.COMPLETED_WITHOUT_OUTCOME,
+                ),
+                resolver=_DeliveryLifecycleGate(self),
+            )
+            await request_lease_reconciliation(
+                session,
+                actor=self.coordinator,
+                lease_id=self.binding.resource_lease_id,
+                fence=self.binding.resource_lease_fence,
+            )
+            return result
 
     async def _fresh(self, session):
         material = await load_verified_candidate(
@@ -678,6 +774,13 @@ class LocalVerifiedDelivery:
             )
             if now + timedelta(seconds=_QUOTE.seconds) >= deadline:
                 return None
+            # The lifecycle gate already reserved this exact action. Permit
+            # validity must never outlive that pre-existing reservation.
+            hold = await self._reservation(session)
+            if hold is not None:
+                if hold.status != ReservationStatus.RESERVED or now >= hold.expires_at:
+                    return None
+                deadline = min(deadline, hold.expires_at)
             return RuntimeFacts(
                 request_digest=contract_digest(self.request),
                 args_digest=contract_digest(self.pins),
@@ -696,6 +799,41 @@ class LocalVerifiedDelivery:
             )
         except Exception:
             return None
+
+    async def _reservation(self, session):
+        return await session.scalar(
+            select(BudgetReservation)
+            .where(
+                BudgetReservation.tenant_id == self.binding.tenant_id,
+                BudgetReservation.operation_id == self.pins.operation_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+    async def _ledger_clear(self, session):
+        """No unresolved/overrun budget or permit may be hidden by completion."""
+        pending_hold = await session.scalar(
+            select(BudgetReservation.id)
+            .where(
+                BudgetReservation.tenant_id == self.binding.tenant_id,
+                BudgetReservation.mission_id == self.binding.mission_id,
+                BudgetReservation.status.not_in(
+                    (ReservationStatus.SETTLED, ReservationStatus.RELEASED)
+                ),
+            )
+            .limit(1)
+        )
+        pending_permit = await session.scalar(
+            select(AuthorityPermit.id)
+            .where(
+                AuthorityPermit.tenant_id == self.binding.tenant_id,
+                AuthorityPermit.mission_id == self.binding.mission_id,
+                AuthorityPermit.state.not_in(("settled", "revoked")),
+            )
+            .limit(1)
+        )
+        return pending_hold is None and pending_permit is None
 
     async def _intent(self, session):
         return await session.scalar(
@@ -867,6 +1005,132 @@ class LocalVerifiedDelivery:
     async def _observe(self):
         return await self.remote.observe(self.pins, self.material.head, self.material.candidate)
 
+    async def _observed_settlement(self, session):
+        """Rebuild the charge from immutable intent, observed audit and Git bytes.
+
+        Do not accept a caller-supplied PR number, duration, success flag or
+        settlement. The observation timestamp is durable and deterministic on
+        replay; delays in reconciliation are conservatively included.
+        """
+        intent = await self._intent(session)
+        if not (
+            intent is not None
+            and intent.state == DeliveryState.OBSERVED
+            and intent.plan_version == self.binding.plan_version
+            and intent.pin_digest == contract_digest(self.pins)
+            and PRDeliveryPins.model_validate(intent.pins) == self.pins
+            and intent.request_digest == contract_digest(self.request)
+            and intent.remote_number is not None
+            and intent.remote_number > 0
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", intent.evidence_digest or "")
+        ):
+            raise VerifiedDeliveryDenied("observed_pr_intent_required")
+        row = await self._permit(session, intent)
+        if row is None or row.state not in {"claimed", "cancel_requested", "settled"}:
+            raise VerifiedDeliveryDenied("delivery_permit_missing")
+        permit = ActionPermit.model_validate(row.permit)
+        decision_row = await session.get(AuthorityDecision, row.decision_id)
+        decision = PolicyDecision.model_validate(decision_row.decision) if decision_row else None
+        hold = await get_budget_reservation(
+            session, tenant_id=self.binding.tenant_id, reservation_id=row.budget_reservation_id
+        )
+        if not (
+            row.id == permit.permit_id
+            and row.digest == contract_digest(permit)
+            and row.authority_epoch == self.binding.authority_epoch
+            and GatewayAuthorizer._matches_request(self.request, permit)
+            and decision_row is not None
+            and decision_row.tenant_id == self.binding.tenant_id
+            and decision_row.operation_id == self.pins.operation_id
+            and decision is not None
+            and decision.decision_id == permit.decision_id
+            and decision.binding == permit.binding
+            and decision.principal == self.binding.principal
+            and decision.outcome == DecisionOutcome.ALLOW
+            and decision.action_digest == contract_digest(self.request)
+            and decision.approval_ids
+            and hold is not None
+            and hold.status
+            in {ReservationStatus.STARTED, ReservationStatus.SETTLED, ReservationStatus.OVERRUN}
+            and hold.claim_id == row.id
+            and hold.operation_id == self.pins.operation_id
+            and hold.mission_id == self.binding.mission_id
+            and hold.goal_id == self.binding.goal_id
+            and hold.goal_version == self.binding.goal_version
+            and hold.action_digest == contract_digest(self.request)
+            and hold.amount == _QUOTE
+            and hold.started_at is not None
+            and intent.created_at <= hold.started_at <= intent.updated_at
+        ):
+            raise VerifiedDeliveryDenied("delivery_settlement_binding_mismatch")
+        started = await session.get(AuditEvent, self._intent_id)
+        observed = await session.get(AuditEvent, self._observed_id)
+        if not self._matches_audit(started, row) or not self._matches_audit(
+            observed, row, observed=True
+        ):
+            raise VerifiedDeliveryDenied("local_publication_evidence_missing")
+        if await self._observe() != observed.details["observation"]:
+            raise VerifiedDeliveryDenied("local_publication_evidence_mismatch")
+        records = tuple(
+            await session.scalars(
+                select(AuditEvent)
+                .where(
+                    AuditEvent.tenant_id == self.binding.tenant_id,
+                    AuditEvent.correlation_id == self.pins.operation_id,
+                    AuditEvent.action == "delivery.pr.observed",
+                )
+                .limit(2)
+            )
+        )
+        expected = {
+            "mission_id": str(self.binding.mission_id),
+            "permit_id": str(row.id),
+            "pin_digest": intent.pin_digest,
+            "request_digest": intent.request_digest,
+            "remote_number": intent.remote_number,
+            "evidence_digest": intent.evidence_digest,
+            "source": "github_rest_pull_list",
+        }
+        if not (
+            len(records) == 1
+            and records[0].actor
+            == f"{self.binding.principal.type.value}:{self.binding.principal.id}"
+            and records[0].resource_type == "governance"
+            and records[0].resource_id == str(self.pins.operation_id)
+            and records[0].outcome == "recorded"
+            and records[0].details == expected
+        ):
+            raise VerifiedDeliveryDenied("pr_observation_audit_missing")
+        evidence = digest_tool_arguments(
+            {
+                "kind": "local_fixture_delivery_settlement_v1",
+                "pins": intent.pin_digest,
+                "permit": row.digest,
+                "reservation_id": str(hold.id),
+                "local_git": observed.details["observation"],
+                "pr_observation": intent.evidence_digest,
+                "pr_audit_id": str(records[0].id),
+                "observed_at": intent.updated_at.isoformat(),
+            }
+        )
+        settlement = BudgetSettlement(
+            actual=BudgetUnits(
+                cost_microusd=0,
+                requests=2,
+                steps=2,
+                seconds=max(1, math.ceil((intent.updated_at - hold.started_at).total_seconds())),
+            ),
+            cost_measured=True,
+            evidence_digest=evidence,
+        )
+        if row.state == "settled" and (
+            row.outcome != ExecutionOutcome.SUCCEEDED
+            or row.result_digest != evidence
+            or hold.settlement != settlement
+        ):
+            raise VerifiedDeliveryDenied("delivery_settlement_conflict")
+        return permit, hold, settlement
+
     async def publish_for_claimed_intent(self):
         """Called only by controlled PR preflight, after actual gateway claim.
 
@@ -943,3 +1207,200 @@ class LocalVerifiedDelivery:
             return await self._observe() == observed.details.get("observation")
         except Exception:
             return False
+
+
+@dataclass(frozen=True, slots=True)
+class _ReservedBudgetReference:
+    # The gateway's budget-only helper accepts the reservation ID; this is
+    # deliberately not an authority permit or a claim grant.
+    budget_reservation_id: UUID
+
+
+class _LocalDeliveryAuthorizationStore(PostgresAuthorizationStore):
+    """Reuse the exact lifecycle reservation without double counting capacity.
+
+    The inherited gateway still mints and claims the real one-use permit,
+    checks all policy/approval bindings and idempotently reserves the same
+    request. PRDeliveryService's ordinary claim path uses the persisted permit.
+    """
+
+    async def _budget_available(self, session, mission, request, now, *, permit_row):
+        if permit_row is not None or mission.state is not MissionState.DELIVERING:
+            return await super()._budget_available(
+                session, mission, request, now, permit_row=permit_row
+            )
+        runtime = self._resolver
+        hold = await runtime._reservation(session)
+        if not (
+            hold is not None
+            and hold.request_digest == _request_digest(request)
+            and hold.status == ReservationStatus.RESERVED
+            and hold.claim_id is None
+            and hold.month_start == utc_month_start(now)
+            and now < hold.expires_at
+            and request.amount == _QUOTE
+            and request.operation_id == runtime.pins.operation_id
+            and all(getattr(hold, f"hold_{unit}") == getattr(_QUOTE, unit) for unit in UNIT_FIELDS)
+        ):
+            return False
+        await _locked_accounts(session, hold)
+        return await super()._budget_available(
+            session, mission, request, now, permit_row=_ReservedBudgetReference(hold.id)
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _DeliveryLifecycleGate:
+    runtime: LocalVerifiedDelivery
+
+    async def resolve(self, session, *, context, mission, command):
+        runtime = self.runtime
+        if not (
+            isinstance(command, TransitionCommand)
+            and context.operation is MissionOperation.TRANSITION
+            and context.actor == runtime.coordinator
+            and context.mission_id == runtime.binding.mission_id
+            and context.target_state == command.target
+            and context.row_version == command.expected_row_version == mission.row_version
+        ):
+            return None
+        live, lease = await runtime._live(session, {mission.state})
+        if live != mission:
+            return None
+        target = command.target
+        if target is MissionState.COMPLETED_WITHOUT_OUTCOME:
+            if (
+                mission.state is not MissionState.DELIVERING
+                or mission.spec.outcome_measurement is not None
+                or command.operation_id != uuid5(runtime.pins.operation_id, "lifecycle:completed")
+                or not await runtime._ledger_clear(session)
+            ):
+                return None
+            permit, hold, settlement = await runtime._observed_settlement(session)
+            if hold.status is not ReservationStatus.SETTLED or hold.settlement != settlement:
+                return None
+            now = await database_clock(session)
+            return TrustedGateFacts(
+                gate_id=uuid4(),
+                context_digest=context.digest,
+                observed_at=now,
+                expires_at=min(lease.expires_at, now + timedelta(seconds=20)),
+                checks=(
+                    GateCheck.ACTOR_AUTHORIZED,
+                    GateCheck.DELIVERY_OBSERVED,
+                    GateCheck.BUDGET_SETTLED,
+                    GateCheck.EXTERNAL_RECONCILED,
+                    GateCheck.OUTCOME_UNAVAILABLE,
+                    GateCheck.WITHIN_BUDGET,
+                ),
+                evidence_digest=settlement.evidence_digest,
+                policy_decision_id=permit.decision_id,
+                artifact_digest=runtime.pins.artifact_digest,
+            )
+        source = {
+            MissionState.WAITING_APPROVAL: MissionState.READY_TO_DELIVER,
+            MissionState.DELIVERING: MissionState.WAITING_APPROVAL,
+        }.get(target)
+        if (
+            source is None
+            or mission.state is not source
+            or command.operation_id != uuid5(runtime.pins.operation_id, f"lifecycle:{target.value}")
+            or not await runtime._ledger_clear(session)
+            or await runtime._reservation(session) is not None
+            or await session.scalar(
+                select(PRDeliveryIntent.operation_id)
+                .where(
+                    PRDeliveryIntent.tenant_id == runtime.binding.tenant_id,
+                    PRDeliveryIntent.mission_id == runtime.binding.mission_id,
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            return None
+        resolved = await runtime._store()._resolve(session, runtime.request, "evaluate")
+        if resolved is None or resolved.mission_state is not source:
+            return None
+        now = await database_clock(session)
+        decision = evaluate_action(runtime.request, resolved.state, now=now)
+        if decision.binding is None or decision.authority_epoch != runtime.binding.authority_epoch:
+            return None
+        pending = await session.scalar(
+            select(AuthorityDecision)
+            .where(
+                AuthorityDecision.tenant_id == runtime.binding.tenant_id,
+                AuthorityDecision.mission_id == runtime.binding.mission_id,
+                AuthorityDecision.operation_id == runtime.pins.operation_id,
+                AuthorityDecision.binding_digest == contract_digest(decision.binding),
+                AuthorityDecision.outcome == DecisionOutcome.REQUIRE_APPROVAL,
+                AuthorityDecision.approval_deadline.is_not(None),
+            )
+            .order_by(AuthorityDecision.approval_deadline)
+            .limit(1)
+        )
+        if (
+            pending is None
+            or now >= pending.approval_deadline
+            or PolicyDecision.model_validate(pending.decision).binding != decision.binding
+        ):
+            return None
+        deadline = min(
+            lease.expires_at, resolved.state.snapshot.valid_until, pending.approval_deadline
+        )
+        evidence = {
+            "kind": "local_fixture_delivery_gate_v1",
+            "pins": contract_digest(runtime.pins),
+            "checkpoint": runtime.material.checkpoint_digest,
+            "verification": runtime.material.verification_digest,
+            "pending_decision": str(pending.id),
+        }
+        checks = [GateCheck.ACTOR_AUTHORIZED, GateCheck.CURRENT_AUTHORITY]
+        if target is MissionState.WAITING_APPROVAL:
+            if decision.outcome is not DecisionOutcome.REQUIRE_APPROVAL:
+                return None
+            decision_id = pending.id
+            checks.append(GateCheck.APPROVAL_REQUIRED)
+        else:
+            if (
+                decision.outcome is not DecisionOutcome.ALLOW
+                or not decision.approval_ids
+                or decision.expires_at is None
+            ):
+                return None
+            hold = await reserve_budget(session, resolved.reservation)
+            if hold.status is not ReservationStatus.RESERVED or hold.amount != _QUOTE:
+                return None
+            await persist_decision(session, decision, operation_id=runtime.pins.operation_id)
+            decision_id = decision.decision_id
+            deadline = min(deadline, hold.expires_at, decision.expires_at)
+            evidence.update(
+                {
+                    "approval_ids": sorted(str(item) for item in decision.approval_ids),
+                    "allow_decision": str(decision_id),
+                    "reservation_id": str(hold.id),
+                }
+            )
+            checks.extend(
+                (
+                    GateCheck.DELIVERY_AUTHORIZED,
+                    GateCheck.APPROVAL_GRANTED,
+                    GateCheck.BUDGET_RESERVED,
+                    GateCheck.EXTERNAL_RECONCILED,
+                    GateCheck.WITHIN_BUDGET,
+                    GateCheck.FILE_SCOPE_VERIFIED,
+                )
+            )
+        now = await database_clock(session)
+        if now >= deadline:
+            return None
+        return TrustedGateFacts(
+            gate_id=uuid4(),
+            context_digest=context.digest,
+            observed_at=now,
+            expires_at=min(deadline, now + timedelta(seconds=20)),
+            checks=tuple(checks),
+            evidence_digest=digest_tool_arguments(evidence),
+            policy_decision_id=decision_id,
+            artifact_digest=runtime.pins.artifact_digest,
+            warrant=mission.warrant,
+        )

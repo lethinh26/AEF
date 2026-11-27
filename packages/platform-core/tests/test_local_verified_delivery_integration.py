@@ -1,7 +1,7 @@
 """Opt-in real executor, Docker/S3/PG evidence, Git CAS and controlled HTTP PR.
 
-Only the READY->WAITING_APPROVAL->DELIVERING lifecycle gate is the existing
-synthetic test harness. Provider HTTP and GitHub HTTP are controlled fixtures.
+Delivery lifecycle gates consume actual persisted approval, reservation and
+observation evidence. Provider HTTP and GitHub HTTP are controlled fixtures.
 No live remote, credentials, or production data. Requires explicit opt-in.
 """
 
@@ -15,14 +15,16 @@ import httpx
 import pytest
 from aeo_api.auth import AccessContext, get_access_context
 from aeo_api.routes import governance
-from aeo_contracts.budgets import ReservationStatus
+from aeo_contracts.budgets import BudgetScope, ReservationStatus
 from aeo_contracts.governance import DecisionOutcome, Principal, PrincipalType, contract_digest
 from aeo_contracts.missions import AcceptanceCriterion, AcceptanceKind, MissionState
+from aeo_contracts.portfolio import LeaseState
 from aeo_contracts.pr_delivery import DeliveryState
 from aeo_github.pr_delivery import GitHubPRDelivery
 from aeo_platform.authority import database_clock, effective_epoch, lock_authority
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.authority_models import AuthorityPermit
+from aeo_platform.budget_models import BudgetAccount, BudgetReservation
 from aeo_platform.budgets import get_budget_reservation
 from aeo_platform.db import get_session
 from aeo_platform.local_mission_executor import LocalMissionExecutor
@@ -30,6 +32,7 @@ from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.local_verified_delivery import LocalVerifiedDelivery
 from aeo_platform.mission_workspace_custody import WorkspaceCustody
 from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent, IdempotencyKey
+from aeo_platform.portfolio import get_resource_lease
 from aeo_platform.pr_delivery import PRDeliveryService
 from aeo_platform.pr_delivery_models import PRDeliveryIntent
 from aeo_platform.provider_models import (
@@ -50,7 +53,7 @@ from aeo_platform.runtime_protocol import sha256_bytes
 from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry
 from fastapi import FastAPI
 from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration, response
-from sqlalchemy import update
+from sqlalchemy import select, update
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
 from test_git_workspace import BASE_SCRIPT, FIXED_SCRIPT, local_repository  # noqa: F401
 from test_portfolio_integration import authority, config, ledger, portfolio  # noqa: F401
@@ -95,6 +98,7 @@ class ControlledGitHub:
         self.pins = runtime.pins
         self.posts = 0
         self.items = []
+        self.hide_observation = True
 
     async def __call__(self, req):
         pins = self.pins
@@ -114,7 +118,7 @@ class ControlledGitHub:
                     json={"ref": f"refs/heads/{branch}", "object": {"sha": oid, "type": "commit"}},
                 )
             assert req.url.path == path + "/pulls"
-            return httpx.Response(200, json=self.items)
+            return httpx.Response(200, json=[] if self.hide_observation else self.items)
         assert req.method == "POST" and req.url.path == path + "/pulls"
         body = json.loads(req.content)
         assert body["head"] == pins.target.branch and body["base"] == pins.target.base_branch
@@ -329,10 +333,16 @@ async def test_verified_executor_to_native_git_and_pr_intent(
             )
 
         gateway = runtime.authorizer()
+        with pytest.raises(ValueError):
+            await runtime.wait_for_approval()
         pending = await gateway.authorize(runtime.request)
         assert pending.decision.outcome is DecisionOutcome.REQUIRE_APPROVAL, (
             pending.decision.reason_code
         )
+        waiting = await runtime.wait_for_approval()
+        assert waiting.mission.state is MissionState.WAITING_APPROVAL
+        with pytest.raises(ValueError):
+            await runtime.enter_delivering()
         # Exercise the real authenticated HTTP boundary, not just direct
         # governance service calls. No reviewer-supplied artifact keys.
         app = FastAPI()
@@ -392,6 +402,8 @@ async def test_verified_executor_to_native_git_and_pr_intent(
             headers = {"Idempotency-Key": str(uuid4())}
             approval = await client.post(url + "/decide", json=request, headers=headers)
             assert approval.status_code == 200, approval.text
+            with pytest.raises(ValueError):
+                await runtime.enter_delivering()
             replay = await client.post(url + "/decide", json=request, headers=headers)
             assert replay.status_code == 200 and replay.headers["idempotency-replayed"] == "true"
             access = AccessContext(auth.tenant, auth.reviewers[1].id)
@@ -409,12 +421,50 @@ async def test_verified_executor_to_native_git_and_pr_intent(
                 headers={"Idempotency-Key": str(uuid4())},
             )
             assert approved.status_code == 200, approved.text
-        # This fixture uses the existing lifecycle gate, not a production
-        # approval->DELIVERING coordinator. Actual permit claim remains real.
-        current = (await auth.ledger.transition(current, MissionState.WAITING_APPROVAL)).mission
-        await auth.ledger.transition(current, MissionState.DELIVERING)
+        # The exact approvals and real hold must precede the permit. A lifecycle
+        # denial must leave no partially created budget reservation.
+        async with sessions.begin() as session:
+            await lock_authority(session, binding.tenant_id)
+            assert (
+                await session.scalar(
+                    select(BudgetReservation.id).where(
+                        BudgetReservation.tenant_id == binding.tenant_id,
+                        BudgetReservation.operation_id == runtime.pins.operation_id,
+                    )
+                )
+                is None
+            )
+            account = await session.scalar(
+                select(BudgetAccount)
+                .where(
+                    BudgetAccount.tenant_id == binding.tenant_id,
+                    BudgetAccount.scope == BudgetScope.MISSION,
+                    BudgetAccount.scope_id == binding.mission_id,
+                )
+                .with_for_update()
+            )
+            assert account.reserved_requests == 0
+            # Configure this disposable fixture with exactly enough remaining
+            # request units. Rechecking spare quota would double-count the hold.
+            spent_before = account.spent_requests
+            account.limit_requests = spent_before + 2
+        delivering = await runtime.enter_delivering()
+        assert delivering.mission.state is MissionState.DELIVERING
+        async with sessions() as session:
+            reserved = await session.scalar(
+                select(BudgetReservation).where(
+                    BudgetReservation.tenant_id == binding.tenant_id,
+                    BudgetReservation.operation_id == runtime.pins.operation_id,
+                )
+            )
+            assert reserved is not None and reserved.status == ReservationStatus.RESERVED
+            reserved_id = reserved.id
+            account = await session.get(BudgetAccount, reserved.mission_account_id)
+            assert account.spent_requests + account.reserved_requests == account.limit_requests
         allowed = await gateway.authorize(runtime.request)
         assert allowed.permit is not None, allowed.decision.reason_code
+        with pytest.raises(ValueError):
+            await runtime.settle_observed()
 
         fixture = ControlledGitHub(runtime)
         async with GitHubPRDelivery(runtime.pins, transport=httpx.MockTransport(fixture)) as http:
@@ -426,7 +476,18 @@ async def test_verified_executor_to_native_git_and_pr_intent(
                 remote=bridge,
                 execution_fence=runtime,
             )
-            observed = await delivery.dispatch(runtime.pins, runtime.request, allowed.permit)
+            unresolved = await delivery.dispatch(runtime.pins, runtime.request, allowed.permit)
+            assert unresolved.state == DeliveryState.UNCERTAIN
+            with pytest.raises(ValueError):
+                await runtime.settle_observed()
+            async with sessions() as session:
+                hold = await get_budget_reservation(
+                    session, tenant_id=binding.tenant_id, reservation_id=reserved_id
+                )
+                assert hold.status is ReservationStatus.STARTED
+            assert (await auth.ledger.current()).state is MissionState.DELIVERING
+            fixture.hide_observation = False
+            observed = await delivery.reconcile(runtime.pins.operation_id)
             assert observed.state == DeliveryState.OBSERVED
             assert observed.remote_number == 17
             assert (
@@ -447,6 +508,7 @@ async def test_verified_executor_to_native_git_and_pr_intent(
                 tenant_id=binding.tenant_id,
                 reservation_id=permit_row.budget_reservation_id,
             )
+            assert permit_row.budget_reservation_id == reserved_id
             assert permit_row.state == "claimed" and hold.status is ReservationStatus.STARTED
             assert hold.amount.steps == hold.amount.requests == 2
             started = await session.get(AuditEvent, runtime._intent_id)
@@ -456,6 +518,26 @@ async def test_verified_executor_to_native_git_and_pr_intent(
             assert (
                 started.details["pins"] == observed.details["pins"] == contract_digest(runtime.pins)
             )
+        settled = await runtime.settle_observed()
+        assert settled.id == reserved_id and settled.status is ReservationStatus.SETTLED
+        assert settled.settlement.actual.requests == settled.settlement.actual.steps == 2
+        assert settled.settlement.actual.cost_microusd == 0
+        assert 0 < settled.settlement.actual.seconds <= settled.amount.seconds
+        assert await runtime.settle_observed() == settled
+        completed = await runtime.complete_observed()
+        assert completed.mission.state is MissionState.COMPLETED_WITHOUT_OUTCOME
+        assert completed.mission.delivered_artifact_digest == runtime.pins.artifact_digest
+        async with sessions.begin() as session:
+            permit_row = await session.get(AuthorityPermit, allowed.permit.permit_id)
+            hold = await get_budget_reservation(
+                session, tenant_id=binding.tenant_id, reservation_id=reserved_id
+            )
+            assert permit_row.state == "settled" and hold == settled
+            account = await session.get(BudgetAccount, reserved.mission_account_id)
+            assert account.reserved_requests == 0
+            assert account.spent_requests == spent_before + 2
+            lease = await get_resource_lease(session, actor=coordinator, lease_id=lease_id)
+            assert lease.state is LeaseState.RECONCILIATION_REQUIRED
     finally:
         heartbeat.cancel()
         await asyncio.gather(heartbeat, return_exceptions=True)
