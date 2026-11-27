@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from aeo_api.routes.goals import router as goals_router
+from aeo_api.routes.governance import router as governance_router
 from aeo_api.routes.health import router as health_router
 from aeo_api.routes.missions import router as missions_router
 from aeo_api.routes.opportunities import router as opportunities_router
@@ -35,7 +36,13 @@ def create_app() -> FastAPI:
         allow_origins=settings.cors_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "If-Match", "X-AEO-Tenant"],
+        allow_headers=[
+            "Authorization",
+            "Content-Type",
+            "Idempotency-Key",
+            "If-Match",
+            "X-AEO-Tenant",
+        ],
         expose_headers=["ETag", "Idempotency-Replayed"],
     )
     application.include_router(health_router)
@@ -45,6 +52,7 @@ def create_app() -> FastAPI:
     application.include_router(world_router)
     application.include_router(goals_router)
     application.include_router(missions_router)
+    application.include_router(governance_router)
     return application
 
 

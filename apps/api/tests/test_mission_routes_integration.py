@@ -1,15 +1,16 @@
 """Manual mission proposal HTTP contract against a disposable database."""
 
 import os
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 import pytest
 from aeo_api.auth import AccessContext, get_access_context
+from aeo_api.routes.governance import router as governance_router
 from aeo_api.routes.missions import router
 from aeo_contracts.goals import GoalSpec
 from aeo_platform.db import get_session
-from aeo_platform.goal_models import GoalVersion
+from aeo_platform.goal_models import GoalMeasurement, GoalVersion
 from aeo_platform.models import Asset, Goal, Organization, User
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
@@ -87,6 +88,7 @@ async def test_mission_proposal_owner_replay_and_revocation():
     }
     app = FastAPI()
     app.include_router(router)
+    app.include_router(governance_router)
     access = AccessContext(tenant, owner)
     app.dependency_overrides[get_access_context] = lambda: access
 
@@ -175,7 +177,137 @@ async def test_mission_proposal_owner_replay_and_revocation():
             assert [item["sequence"] for item in ledger.json()["events"]] == [1, 2]
             access = AccessContext(tenant, other)
             assert (await client.get(url)).status_code == 404
+            assert (await client.get("/v1/governance")).status_code == 403
+            assert (
+                await client.post(
+                    url + "/cancel",
+                    headers={
+                        "Idempotency-Key": str(uuid4()),
+                        "If-Match": '"2"',
+                    },
+                )
+            ).status_code == 403
             access = AccessContext(tenant, owner)
+            # Provision explicit tenant policy and live goal evidence as a
+            # synthetic administrator. Nothing is granted by default.
+            runtime = uuid4()
+            now = datetime.now(UTC)
+            scope = {
+                "asset_ids": [str(asset)],
+                "actions": spec["permissions"]["requested_actions"],
+                "environments": ["sandbox"],
+                "data_classes": ["internal"],
+                "base_branches": ["main"],
+                "max_risk": "R1",
+                "max_autonomy": "A2",
+            }
+            policy = {
+                "organization_scope": scope,
+                "assets": [
+                    {
+                        "asset_id": str(asset),
+                        "scope": scope,
+                        "data_class": "internal",
+                        "protected_paths": [".env*"],
+                    }
+                ],
+            }
+            policy_headers = {"Idempotency-Key": str(uuid4()), "If-Match": '"0"'}
+            assert (
+                await client.put("/v1/governance/policy", json=policy, headers=policy_headers)
+            ).status_code == 403
+            async with factory.begin() as session:
+                await session.execute(
+                    text(
+                        "UPDATE identity.memberships SET role='admin' WHERE tenant_id=:tenant AND user_id=:user"
+                    ),
+                    {"tenant": tenant, "user": owner},
+                )
+                await session.execute(
+                    text(
+                        "UPDATE planning.goals SET status='active',last_reviewed_at=:now WHERE id=:goal"
+                    ),
+                    {"goal": goal, "now": now},
+                )
+                session.add(
+                    GoalMeasurement(
+                        id=uuid4(),
+                        tenant_id=tenant,
+                        goal_id=goal,
+                        goal_version=1,
+                        metric_key="ci_rate",
+                        measured_at=now - timedelta(seconds=1),
+                        source_ref="fixture",
+                        observed_value={"window": "7d", "value": 0.95, "sample_count": 3},
+                    )
+                )
+                for permission in ("repo_read", "branch_write", "run_tests", "create_pr"):
+                    await session.execute(
+                        text(
+                            "INSERT INTO identity.asset_acl "
+                            "(id,tenant_id,asset_id,principal_type,principal_id,permission) "
+                            "VALUES (:id,:tenant,:asset,'agent_run',:principal,:permission)"
+                        ),
+                        {
+                            "id": uuid4(),
+                            "tenant": tenant,
+                            "asset": asset,
+                            "principal": runtime,
+                            "permission": permission,
+                        },
+                    )
+            published = await client.put(
+                "/v1/governance/policy", json=policy, headers=policy_headers
+            )
+            assert published.status_code == 200, published.text
+            assert published.json()["policy_version"] == 1
+            duplicate = await client.put(
+                "/v1/governance/policy", json=policy, headers=policy_headers
+            )
+            assert duplicate.status_code == 200
+            assert duplicate.headers["idempotency-replayed"] == "true"
+            assert (
+                await client.put(
+                    "/v1/governance/policy",
+                    json=policy,
+                    headers={
+                        "Idempotency-Key": str(uuid4()),
+                        "If-Match": '"0"',
+                    },
+                )
+            ).status_code == 412
+            warrant = {
+                "id": str(mission_id),
+                "tenant_id": str(tenant),
+                "goal_id": str(goal),
+                "goal_version": 1,
+                "principal": {"id": str(runtime), "type": "agent_run", "tenant_id": str(tenant)},
+                "version": 1,
+                "policy_version": 1,
+                "plan_version": 2,
+                "status": "PROPOSED",
+                "valid_from": (now - timedelta(seconds=10)).isoformat(),
+                "expires_at": (now + timedelta(minutes=15)).isoformat(),
+                "scope": scope,
+                "base_commit": spec["target"]["base_commit"],
+                "branch": spec["target"]["branch"],
+                "base_branch": "main",
+                "protected_paths": spec["constraints"]["protected_paths"],
+                "forbidden_actions": spec["constraints"]["forbidden_actions"],
+            }
+            grant_headers = {"Idempotency-Key": str(uuid4()), "If-Match": '"2"'}
+            granted = await client.post(url + "/authorize", json=warrant, headers=grant_headers)
+            assert granted.status_code == 200, granted.text
+            assert granted.json()["state"] == "APPROVED"
+            assert granted.json()["eligibility"]["outcome"] == "ALLOW"
+            assert granted.headers["etag"] == '"4"'
+            repeated = await client.post(url + "/authorize", json=warrant, headers=grant_headers)
+            assert repeated.status_code == 200
+            assert repeated.headers["idempotency-replayed"] == "true"
+            assert len((await client.get(url + "/ledger")).json()["events"]) == 4
+            audit = await client.get("/v1/audit")
+            assert audit.status_code == 200
+            assert all("details" not in entry for entry in audit.json()["items"])
             async with factory.begin() as session:
                 await session.execute(
                     text("DELETE FROM identity.asset_acl WHERE tenant_id=:tenant"),
@@ -185,15 +317,42 @@ async def test_mission_proposal_owner_replay_and_revocation():
             assert (
                 await client.post("/v1/missions", json=spec, headers=headers)
             ).status_code == 403
+            # Owner may stop an inaccessible mission; the cancel response
+            # contains no mission spec, and must not claim compensation done.
+            cancel_headers = {"Idempotency-Key": str(uuid4()), "If-Match": '"4"'}
+            cancelled = await client.post(url + "/cancel", headers=cancel_headers)
+            assert cancelled.status_code == 200, cancelled.text
+            assert cancelled.json() == {
+                "id": str(mission_id),
+                "state": "CANCEL_REQUESTED",
+                "row_version": 5,
+            }
+            repeated = await client.post(url + "/cancel", headers=cancel_headers)
+            assert repeated.status_code == 200
+            assert repeated.headers["idempotency-replayed"] == "true"
+            controls = (await client.get("/v1/governance")).json()["controls"]
+            assert any(
+                c["mode"] == "REVOKE" and c["scope"]["mission_id"] == str(mission_id)
+                for c in controls
+            )
     finally:
         async with factory.begin() as session:
             for table in (
+                "security.authority_controls",
+                "security.action_permits",
+                "security.approvals",
+                "security.warrants",
+                "security.policy_decisions",
+                "security.tenant_authority",
+                "security.policy_versions",
                 "infra.outbox_events",
                 "infra.audit_events",
+                "infra.idempotency_keys",
                 "missions.mission_events",
                 "missions.checkpoints",
                 "missions.mission_versions",
                 "missions.missions",
+                "planning.goal_measurements",
                 "planning.goal_versions",
                 "planning.goals",
                 "identity.asset_acl",
