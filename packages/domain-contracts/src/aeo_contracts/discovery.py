@@ -28,6 +28,20 @@ class FindingAssessment(BaseModel):
         return self
 
 
+class InvestigationDecision(BaseModel):
+    """Severity measures observed repetition, not causal confidence or authority."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    signal_severity: Literal["medium", "high"]
+    confidence_band: Literal["low"] = "low"
+    disposition: Literal["INVESTIGATE"] = "INVESTIGATE"
+    selected_action: Literal["GATHER_EVIDENCE"] = "GATHER_EVIDENCE"
+    risk_class: Literal["R0"] = "R0"
+    write_authorized: Literal[False] = False
+    reason: Literal["repetition_is_not_causal_evidence"] = "repetition_is_not_causal_evidence"
+
+
 class OpportunityAssessment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -50,6 +64,8 @@ class OpportunityAssessment(BaseModel):
     review_by: AwareDatetime
     expiry: AwareDatetime
     dedup_key: str
+    decision: InvestigationDecision | None = None  # Legacy assessments remain readable.
+    signal_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def validate_review_window(self):
@@ -59,6 +75,48 @@ class OpportunityAssessment(BaseModel):
             if len(set(refs)) != len(refs):
                 raise ValueError("References must be distinct")
         return self
+
+
+class DiscoveryDedupReport(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scanned_observations: int = Field(ge=0)
+    distinct_runs: int = Field(ge=0)
+    superseded_or_replayed_observations: int = Field(ge=0)
+    conflicting_runs: int = Field(ge=0)
+    invalid_observations: int = Field(ge=0)
+    current_failed_runs: int = Field(ge=0)
+    candidate_clusters: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def counts_consistent(self):
+        if (
+            self.distinct_runs
+            + self.superseded_or_replayed_observations
+            + self.invalid_observations
+            != self.scanned_observations
+            or self.conflicting_runs + self.current_failed_runs > self.distinct_runs
+            or self.candidate_clusters > self.current_failed_runs
+        ):
+            raise ValueError("Inconsistent discovery counts")
+        return self
+
+
+class ClusterDecision(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    fingerprint: str
+    opportunity_id: UUID
+    distinct_failed_runs: int = Field(ge=2)
+    decision: InvestigationDecision
+    disposition: Literal[
+        "generated",
+        "unchanged",
+        "human_triage_retained",
+        "below_activation_threshold",
+        "cooldown_or_no_new_evidence",
+        "assessment_expired",
+    ]
 
 
 class DiscoveryDecision(BaseModel):
@@ -73,9 +131,34 @@ class DiscoveryDecision(BaseModel):
     observation_count: int = Field(ge=0)
     changed_opportunity_ids: tuple[UUID, ...]
     excluded_actions: tuple[str, ...] = ("code_change", "deployment")
+    scan_status: Literal["evaluated", "incomplete", "bounded", "unavailable"] = "evaluated"
+    dedup_report: DiscoveryDedupReport | None = None
+    cluster_decisions: tuple[ClusterDecision, ...] = ()
 
     @model_validator(mode="after")
     def validate_decision(self):
         if self.review_by <= self.decided_at:
             raise ValueError("Review deadline must follow decision time")
+        if self.scan_status != "evaluated" and (
+            self.selected_action != "DO_NOTHING"
+            or self.changed_opportunity_ids
+            or self.cluster_decisions
+        ):
+            raise ValueError("Incomplete discovery cannot propose actions")
+        if self.dedup_report is not None and (
+            self.dedup_report.scanned_observations != self.observation_count
+            or (
+                self.scan_status == "evaluated"
+                and self.dedup_report.candidate_clusters != len(self.cluster_decisions)
+            )
+        ):
+            raise ValueError("Discovery audit population mismatch")
+        if self.cluster_decisions and set(self.changed_opportunity_ids) != {
+            entry.opportunity_id
+            for entry in self.cluster_decisions
+            if entry.disposition == "generated"
+        }:
+            raise ValueError("Discovery audit action mismatch")
+        if not {"code_change", "deployment"} <= set(self.excluded_actions):
+            raise ValueError("Discovery must exclude writes")
         return self
