@@ -9,6 +9,7 @@ from aeo_contracts.goals import GoalLifecycle
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from aeo_platform.goal_collection import collect_for_locked_goal
 from aeo_platform.goals import refresh_goal
 from aeo_platform.models import Goal
 
@@ -46,7 +47,7 @@ async def refresh_active_goals(
         try:
             async with factory.begin() as session:
                 locked = await session.scalar(
-                    select(Goal.id)
+                    select(Goal)
                     .where(
                         Goal.id == goal_id,
                         Goal.tenant_id == tenant_id,
@@ -57,6 +58,7 @@ async def refresh_active_goals(
                 if locked is None:
                     skipped += 1
                     continue
+                await collect_for_locked_goal(session, locked, now=now)
                 result = await refresh_goal(session, tenant_id, goal_id, now=now)
                 was_degraded = result["status"]["lifecycle"] == GoalLifecycle.DEGRADED.value
             # Count only after successful commit.

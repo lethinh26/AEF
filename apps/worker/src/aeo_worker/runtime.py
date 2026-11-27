@@ -11,6 +11,7 @@ import structlog
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID, ensure_configured_github_sources
 from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
+from aeo_platform.goal_collection import collect_goal_ci_measurements
 from aeo_platform.goal_refresh import refresh_active_goals
 from aeo_platform.logging import configure_logging
 from aeo_platform.models import Job, SourceConnection
@@ -86,13 +87,17 @@ async def claim_job(
                 if stale_job.job_type == "github.sync":
                     source_id = stale_job.payload.get("source_connection_id")
                     if not source_id:
-                        stale_job.last_error = "Worker lease expired; GitHub source connection is missing"
+                        stale_job.last_error = (
+                            "Worker lease expired; GitHub source connection is missing"
+                        )
                         stale_job.status = "dead"
                         continue
                     try:
                         source_uuid = UUID(str(source_id))
                     except (TypeError, ValueError):
-                        stale_job.last_error = "Worker lease expired; GitHub source connection id is invalid"
+                        stale_job.last_error = (
+                            "Worker lease expired; GitHub source connection id is invalid"
+                        )
                         stale_job.status = "dead"
                         continue
                     source = await session.scalar(
@@ -101,7 +106,9 @@ async def claim_job(
                         .with_for_update()
                     )
                     if source is None:
-                        stale_job.last_error = "Worker lease expired; GitHub source connection no longer exists"
+                        stale_job.last_error = (
+                            "Worker lease expired; GitHub source connection no longer exists"
+                        )
                         stale_job.status = "dead"
                         continue
 
@@ -114,14 +121,18 @@ async def claim_job(
                                 source.last_error_code = "github_rate_limited"
                             source.sync_status = "failed"
                             source.next_sync_at = max(_as_utc(source.next_sync_at) or now, retry_at)
-                            stale_job.last_error = "Worker lease expired; upstream retry deadline preserved"
+                            stale_job.last_error = (
+                                "Worker lease expired; upstream retry deadline preserved"
+                            )
                         else:
                             sync_started_at = _as_utc(source.last_sync_started_at)
                             sync_completed_at = _as_utc(source.last_sync_completed_at)
                             in_flight_sync_started_after_deadline = (
                                 sync_started_at is not None
                                 and sync_started_at >= retry_deadline
-                                and (sync_completed_at is None or sync_completed_at < sync_started_at)
+                                and (
+                                    sync_completed_at is None or sync_completed_at < sync_started_at
+                                )
                             )
                             if not in_flight_sync_started_after_deadline:
                                 # A persisted cooldown is known and elapsed. Only
@@ -213,9 +224,7 @@ async def claim_job(
             )
 
 
-async def heartbeat_job(
-    session_factory: async_sessionmaker[AsyncSession], lease: JobLease
-) -> bool:
+async def heartbeat_job(session_factory: async_sessionmaker[AsyncSession], lease: JobLease) -> bool:
     async with session_factory() as session:
         async with session.begin():
             result = await session.execute(
@@ -300,13 +309,15 @@ async def finish_job(
                             if getattr(error, "retryable", True) is False:
                                 source.status = "error"
                         retry_after_seconds = getattr(error, "retry_after_seconds", None)
-                        if (
-                            error_code == "github_rate_limited"
-                            and isinstance(retry_after_seconds, int)
+                        if error_code == "github_rate_limited" and isinstance(
+                            retry_after_seconds, int
                         ):
                             observed_deadline = _retry_deadline(now, retry_after_seconds)
                             existing_retry_deadline = _as_utc(source.retry_after_at)
-                            if existing_retry_deadline is None or existing_retry_deadline < observed_deadline:
+                            if (
+                                existing_retry_deadline is None
+                                or existing_retry_deadline < observed_deadline
+                            ):
                                 source.retry_after_at = observed_deadline
                             source.sync_status = "failed"
                             source.last_error_code = "github_rate_limited"
@@ -330,9 +341,7 @@ async def finish_job(
             return result.rowcount == 1
 
 
-async def process_one(
-    session_factory: async_sessionmaker[AsyncSession], worker_id: str
-) -> bool:
+async def process_one(session_factory: async_sessionmaker[AsyncSession], worker_id: str) -> bool:
     job = await claim_job(session_factory, worker_id)
     if job is None:
         return False
@@ -426,18 +435,42 @@ async def run_worker(
     last_artifact_cleanup = 0.0
     last_goal_refresh: float | None = None
     goal_cursor: UUID | None = None
+    collection_cursor: UUID | None = None
 
     while True:
         now_monotonic = asyncio.get_running_loop().time()
         if last_goal_refresh is None or now_monotonic - last_goal_refresh >= 60:
             try:
+                collection = await collect_goal_ci_measurements(
+                    factory,
+                    now=datetime.now(UTC),
+                    cursor=collection_cursor,
+                )
+                collection_cursor = collection.next_cursor
+                if collection.recorded or collection.failed:
+                    logger.info(
+                        "goal_ci_measurements_collected",
+                        checked=collection.checked,
+                        recorded=collection.recorded,
+                        failed=collection.failed,
+                    )
+            except Exception as error:
+                logger.warning("goal_ci_collection_sweep_failed", error_type=type(error).__name__)
+            try:
                 sweep = await refresh_active_goals(
-                    factory, now=datetime.now(UTC), cursor=goal_cursor,
+                    factory,
+                    now=datetime.now(UTC),
+                    cursor=goal_cursor,
                 )
                 goal_cursor = sweep.next_cursor
                 if sweep.checked or sweep.failed or sweep.skipped:
-                    logger.info("goal_health_sweep", checked=sweep.checked,
-                                degraded=sweep.degraded, skipped=sweep.skipped, failed=sweep.failed)
+                    logger.info(
+                        "goal_health_sweep",
+                        checked=sweep.checked,
+                        degraded=sweep.degraded,
+                        skipped=sweep.skipped,
+                        failed=sweep.failed,
+                    )
             except Exception as error:
                 logger.warning("goal_health_sweep_failed", error_type=type(error).__name__)
             last_goal_refresh = now_monotonic
@@ -461,7 +494,8 @@ async def run_worker(
                 async with factory() as session:
                     async with session.begin():
                         queued = await queue_due_github_syncs(
-                            session, allowed_repositories=allowed_repositories,
+                            session,
+                            allowed_repositories=allowed_repositories,
                             tenant_id=LOCAL_ORGANIZATION_ID,
                         )
                 if queued:

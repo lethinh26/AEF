@@ -59,9 +59,7 @@ async def test_client_classifies_headerless_secondary_rate_limit_as_retryable() 
             lambda _: httpx.Response(
                 403,
                 headers={"X-RateLimit-Remaining": "4999"},
-                json={
-                    "message": "You have exceeded a secondary rate limit. Please wait."
-                },
+                json={"message": "You have exceeded a secondary rate limit. Please wait."},
             )
         ),
     )
@@ -393,9 +391,7 @@ async def test_client_rejects_pagination_links_outside_github_api() -> None:
     )
     try:
         with pytest.raises(ValueError, match="pagination link"):
-            await client.get_paginated_json(
-                "/repos/example/project/issues", params={"per_page": 1}
-            )
+            await client.get_paginated_json("/repos/example/project/issues", params={"per_page": 1})
     finally:
         await client.aclose()
 
@@ -416,9 +412,7 @@ async def test_client_rejects_nonstandard_github_api_ports() -> None:
     )
     try:
         with pytest.raises(ValueError, match="pagination link"):
-            await client.get_paginated_json(
-                "/repos/example/project/issues", params={"per_page": 1}
-            )
+            await client.get_paginated_json("/repos/example/project/issues", params={"per_page": 1})
     finally:
         await client.aclose()
 
@@ -439,9 +433,7 @@ async def test_client_rejects_insecure_pagination_links() -> None:
     )
     try:
         with pytest.raises(ValueError, match="pagination link"):
-            await client.get_paginated_json(
-                "/repos/example/project/issues", params={"per_page": 1}
-            )
+            await client.get_paginated_json("/repos/example/project/issues", params={"per_page": 1})
     finally:
         await client.aclose()
 
@@ -577,8 +569,8 @@ async def test_client_allows_complete_unfiltered_workflow_run_collection_at_1000
         headers = (
             {
                 "Link": (
-                    '<https://api.github.com/repositories/123456/actions/runs?'
-                    f"per_page=100&page={page + 1}>; rel=\"next\""
+                    "<https://api.github.com/repositories/123456/actions/runs?"
+                    f'per_page=100&page={page + 1}>; rel="next"'
                 )
             }
             if page < 10
@@ -632,5 +624,28 @@ async def test_client_fails_closed_when_workflow_total_count_exceeds_retrieved_r
         assert raised.value.code == "github_pagination_limit_reached"
         assert raised.value.retryable is False
         assert requested_pages == [1, 2]
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"workflow_runs": []},
+        {"workflow_runs": [{"id": 1}, {"id": 1}], "total_count": 2},
+        {"workflow_runs": [{"id": 1}], "total_count": 0},
+    ],
+)
+async def test_unstable_workflow_population_is_not_accepted(payload):
+    client = GitHubClient(
+        None, transport=httpx.MockTransport(lambda _: httpx.Response(200, json=payload))
+    )
+    try:
+        with pytest.raises(GitHubAPIError, match="github_workflow_population_unstable"):
+            await client.get_paginated_json(
+                "/repos/example/project/actions/runs",
+                items_key="workflow_runs",
+            )
     finally:
         await client.aclose()

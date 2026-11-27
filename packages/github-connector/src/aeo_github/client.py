@@ -74,9 +74,7 @@ class GitHubClient:
         )
 
     @staticmethod
-    def _retry_after(
-        response: httpx.Response, *, use_rate_limit_reset: bool = True
-    ) -> int | None:
+    def _retry_after(response: httpx.Response, *, use_rate_limit_reset: bool = True) -> int | None:
         retry_delay: int | None = None
         retry_after = response.headers.get("Retry-After")
         if retry_after:
@@ -92,9 +90,7 @@ class GitHubClient:
                     retry_at = parsedate_to_datetime(retry_value)
                     if retry_at.tzinfo is None:
                         retry_at = retry_at.replace(tzinfo=UTC)
-                    retry_delay = max(
-                        0, ceil((retry_at - datetime.now(UTC)).total_seconds())
-                    )
+                    retry_delay = max(0, ceil((retry_at - datetime.now(UTC)).total_seconds()))
             except ValueError:
                 pass
             except (TypeError, OverflowError):
@@ -140,9 +136,7 @@ class GitHubClient:
                 code = "github_rate_limited"
                 retryable = True
                 if has_retry_after or remaining == "0":
-                    retry_after = cls._retry_after(
-                        response, use_rate_limit_reset=remaining == "0"
-                    )
+                    retry_after = cls._retry_after(response, use_rate_limit_reset=remaining == "0")
                 else:
                     # GitHub requires at least a one-minute wait for secondary limits.
                     # X-RateLimit-Reset is unrelated when the primary quota remains.
@@ -197,9 +191,7 @@ class GitHubClient:
         self._raise_for_error(response)
         return response
 
-    async def get_json(
-        self, path: str, *, params: Mapping[str, str | int] | None = None
-    ) -> Any:
+    async def get_json(self, path: str, *, params: Mapping[str, str | int] | None = None) -> Any:
         response = await self._get_response(path, params=params)
         return response.json()
 
@@ -288,6 +280,14 @@ class GitHubClient:
                     raise ValueError("GitHub collection endpoint returned an invalid payload")
                 page_items = payload.get(items_key)
                 total_count = payload.get("total_count")
+                if items_key == "workflow_runs" and (
+                    type(total_count) is not int
+                    or total_count < 0
+                    or (reported_total_count is not None and reported_total_count != total_count)
+                ):
+                    raise GitHubAPIError(
+                        status_code=502, code="github_workflow_population_unstable", retryable=True
+                    )
                 if isinstance(total_count, int) and total_count >= 0:
                     reported_total_count = total_count
             else:
@@ -359,6 +359,17 @@ class GitHubClient:
                 code="github_pagination_limit_reached",
                 retryable=False,
             )
+        if items_key == "workflow_runs" and stop_before is None:
+            ids = [record.get("id") for record in records if isinstance(record, dict)]
+            if (
+                len(ids) != len(records)
+                or any(type(value) is not int for value in ids)
+                or len(set(ids)) != len(records)
+                or len(records) != reported_total_count
+            ):
+                raise GitHubAPIError(
+                    status_code=502, code="github_workflow_population_unstable", retryable=True
+                )
         return records
 
     async def aclose(self) -> None:

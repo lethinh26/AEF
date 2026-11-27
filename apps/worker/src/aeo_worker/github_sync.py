@@ -10,6 +10,7 @@ from aeo_contracts.events import EventEnvelope
 from aeo_github import GitHubAPIError, GitHubClient, collect_repository_snapshot
 from aeo_github.normalize import parse_timestamp, redact_observation
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
+from aeo_platform.ci_metrics import build_ci_snapshot
 from aeo_platform.config import get_settings, runtime_redactor
 from aeo_platform.db import get_session_factory
 from aeo_platform.models import (
@@ -130,9 +131,7 @@ async def _mark_source_failed(
                     retry_deadline = _retry_deadline(now, retry_after_seconds)
                     if source.retry_after_at is None or source.retry_after_at < retry_deadline:
                         source.retry_after_at = retry_deadline
-                    next_sync_deadline = _retry_deadline(
-                        now, max(300, retry_after_seconds)
-                    )
+                    next_sync_deadline = _retry_deadline(now, max(300, retry_after_seconds))
                     source.next_sync_at = max(
                         _as_utc(source.next_sync_at) or now,
                         next_sync_deadline,
@@ -195,9 +194,7 @@ async def _await_completion_despite_cancellation(
     return task.result()
 
 
-async def handle_github_sync(
-    payload: dict[str, Any], lease: JobLease | None = None
-) -> None:
+async def handle_github_sync(payload: dict[str, Any], lease: JobLease | None = None) -> None:
     settings = get_settings()
     token = settings.github_token_value
     source_id = UUID(payload["source_connection_id"])
@@ -213,7 +210,10 @@ async def handle_github_sync(
                 raise ValueError("GitHub source connection does not exist")
             if source.tenant_id != LOCAL_ORGANIZATION_ID:
                 raise ValueError("Global observer credentials cannot access another tenant")
-            if source.provider != "github" or source.external_id not in settings.github_repositories:
+            if (
+                source.provider != "github"
+                or source.external_id not in settings.github_repositories
+            ):
                 raise ValueError("GitHub source is outside the configured observer scope")
             if source.status != "active":
                 source.sync_status = "idle"
@@ -235,9 +235,7 @@ async def handle_github_sync(
             )
             cursor_data = cursor_row.cursor if cursor_row is not None else {}
             stored_watermarks = (
-                cursor_data.get("resource_watermarks", {})
-                if isinstance(cursor_data, dict)
-                else {}
+                cursor_data.get("resource_watermarks", {}) if isinstance(cursor_data, dict) else {}
             )
             if not isinstance(stored_watermarks, dict):
                 stored_watermarks = {}
@@ -250,7 +248,9 @@ async def handle_github_sync(
                 if watermark is None:
                     watermark = previous_sync
                 if watermark is not None:
-                    overlap = timedelta(days=30) if resource == "workflow_runs" else timedelta(days=2)
+                    overlap = (
+                        timedelta(days=30) if resource == "workflow_runs" else timedelta(days=2)
+                    )
                     resource_watermarks[resource] = watermark - overlap
 
     if not token and repository_slug not in settings.github_public_repositories:
@@ -380,6 +380,11 @@ async def handle_github_sync(
         redactor = runtime_redactor(settings)
         records = [redact_observation(record, redactor) for record in records]
         prepared = await asyncio.gather(*(prepare_record(record) for record in records))
+        ci_snapshot = build_ci_snapshot(
+            prepared,
+            collected_at=observed_at,
+            workflow_since=resource_watermarks.get("workflow_runs"),
+        )
         observation_rows = [item[1] for item in prepared]
         payloads_by_key = {item[2]: item[3] for item in prepared}
         storage_keys = set(payloads_by_key)
@@ -393,9 +398,7 @@ async def handle_github_sync(
             async with factory() as session:
                 async with session.begin():
                     await assert_job_lease(session, lease)
-                    reservation_insert = insert(ArtifactUploadReservation).values(
-                        reservation_rows
-                    )
+                    reservation_insert = insert(ArtifactUploadReservation).values(reservation_rows)
                     await session.execute(
                         reservation_insert.on_conflict_do_update(
                             index_elements=[ArtifactUploadReservation.storage_key],
@@ -481,9 +484,7 @@ async def handle_github_sync(
                 if referenced_artifacts:
                     await session.execute(
                         insert(ArtifactMetadata)
-                        .values(
-                            [referenced_artifacts[key] for key in sorted(referenced_artifacts)]
-                        )
+                        .values([referenced_artifacts[key] for key in sorted(referenced_artifacts)])
                         .on_conflict_do_nothing(index_elements=["tenant_id", "storage_key"])
                     )
 
@@ -525,14 +526,16 @@ async def handle_github_sync(
                     if unreferenced_keys:
                         await session.execute(
                             update(ArtifactUploadReservation)
-                            .where(
-                                ArtifactUploadReservation.storage_key.in_(unreferenced_keys)
-                            )
+                            .where(ArtifactUploadReservation.storage_key.in_(unreferenced_keys))
                             .values(expires_at=datetime.now(UTC) + ARTIFACT_UPLOAD_RESERVATION_TTL)
                         )
 
                 repository_record = next(
-                    (record for record in records if record.event_type == "github.repository.snapshot"),
+                    (
+                        record
+                        for record in records
+                        if record.event_type == "github.repository.snapshot"
+                    ),
                     None,
                 )
                 if repository_record is not None:
@@ -581,6 +584,7 @@ async def handle_github_sync(
                     "last_snapshot_count": len(records),
                     "last_inserted_count": inserted_count,
                     "last_duplicate_count": duplicate_count,
+                    "ci_metrics": ci_snapshot.model_dump(mode="json") if ci_snapshot else None,
                 }
                 if cursor is None:
                     session.add(
@@ -603,7 +607,9 @@ async def handle_github_sync(
                 if source is not None:
                     source.sync_status = "idle"
                     source.last_sync_completed_at = observed_at
-                    source.last_observation_at = observed_at if records else source.last_observation_at
+                    source.last_observation_at = (
+                        observed_at if records else source.last_observation_at
+                    )
                     source.next_sync_at = observed_at + timedelta(
                         seconds=source.sync_interval_seconds
                     )
@@ -637,7 +643,10 @@ async def handle_github_sync(
                 await append_event(
                     session,
                     EventEnvelope(
-                        event_id=uuid5(NAMESPACE_URL, f"aeo:event:source-sync:{source_id}:{observed_at.isoformat()}"),
+                        event_id=uuid5(
+                            NAMESPACE_URL,
+                            f"aeo:event:source-sync:{source_id}:{observed_at.isoformat()}",
+                        ),
                         event_type="observation.received",
                         event_version=1,
                         aggregate_type="source_sync",

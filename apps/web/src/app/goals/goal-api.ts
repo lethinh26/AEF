@@ -43,6 +43,14 @@ export type Goal = {
 };
 export type GoalEvidence = {
   goal: Goal;
+  measurement_evidence?: {
+    metric_id: string; goal_version: number; measured_at: string; window: string;
+    value: number; sample_count: number;
+    ci_evidence: { method: string; sources: {
+      source_id: string; asset_id: string; collected_at: string; successful: number;
+      total: number; population_digest: string; observation_ids: string[];
+    }[] };
+  }[];
   versions: { version: number; created_at: string; created_by: string; spec: GoalSpec }[];
   audit: { action: string; outcome: string; reason_code: string | null; actor: string; created_at: string; details: Record<string, unknown> }[];
 };

@@ -29,9 +29,19 @@ async def test_snapshot_collects_repository_ci_and_work_tracking_metadata() -> N
         if path.endswith("/pulls"):
             return httpx.Response(200, json=[])
         if path.endswith("/issues"):
-            return httpx.Response(200, json=[{"number": 2, "title": "An issue", "updated_at": "2026-11-20T10:00:00Z", "html_url": "https://github.com/example/project/issues/2"}])
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "number": 2,
+                        "title": "An issue",
+                        "updated_at": "2026-11-20T10:00:00Z",
+                        "html_url": "https://github.com/example/project/issues/2",
+                    }
+                ],
+            )
         if path.endswith("/actions/runs"):
-            return httpx.Response(200, json={"workflow_runs": []})
+            return httpx.Response(200, json={"workflow_runs": [], "total_count": 0})
         return httpx.Response(404)
 
     client = GitHubClient(None, transport=httpx.MockTransport(handler))
@@ -94,7 +104,7 @@ async def test_snapshot_paginates_collections_and_uses_independent_watermarks() 
         if path.endswith("/issues"):
             return httpx.Response(200, json=[])
         if path.endswith("/actions/runs"):
-            return httpx.Response(200, json={"workflow_runs": []})
+            return httpx.Response(200, json={"workflow_runs": [], "total_count": 0})
         return httpx.Response(404)
 
     watermarks = {
@@ -112,12 +122,17 @@ async def test_snapshot_paginates_collections_and_uses_independent_watermarks() 
         await client.aclose()
 
     assert sum(record.event_type == "github.commit.observed" for record in records) == 3
-    assert next(request for request in requests if request.url.path.endswith("/commits")).url.params[
-        "since"
-    ] == "2026-11-20T00:00:00+00:00"
+    assert (
+        next(request for request in requests if request.url.path.endswith("/commits")).url.params[
+            "since"
+        ]
+        == "2026-11-20T00:00:00+00:00"
+    )
     issue_request = next(request for request in requests if request.url.path.endswith("/issues"))
     assert issue_request.url.params["since"] == "2026-11-18T00:00:00+00:00"
-    workflow_request = next(request for request in requests if request.url.path.endswith("/actions/runs"))
+    workflow_request = next(
+        request for request in requests if request.url.path.endswith("/actions/runs")
+    )
     assert workflow_request.url.params["created"] == ">=2026-11-17"
     assert sum(request.url.path.endswith("/commits") for request in requests) == 2
 

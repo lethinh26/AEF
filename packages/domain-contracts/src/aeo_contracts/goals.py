@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from aeo_contracts.ci_metrics import CI_SUCCESS_SOURCE, WINDOWS, CIMeasurementEvidence
+
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1024)]
 MetricKey = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,119}$")]
 Window = Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,5}[smhdw]$")]
@@ -46,6 +48,14 @@ class GoalMeasure(Contract):
     min_sample_size: PositiveCount = Field(
         validation_alias=AliasChoices("min_sample_size", "minimum_samples")
     )
+
+    @model_validator(mode="after")
+    def supported_ci_definition(self):
+        if self.source == CI_SUCCESS_SOURCE and (
+            self.window not in WINDOWS or not 0 <= self.target <= 1
+        ):
+            raise ValueError("CI run success rate requires a supported window and ratio target")
+        return self
 
 
 class Guardrail(Contract):
@@ -128,6 +138,23 @@ class MeasurementSample(Contract):
     window: Window
     value: FiniteNumber
     sample_count: NonnegativeCount
+    ci_evidence: CIMeasurementEvidence | None = None
+
+    @model_validator(mode="after")
+    def validate_ci_population(self):
+        if self.source == CI_SUCCESS_SOURCE:
+            evidence = self.ci_evidence
+            if (
+                evidence is None
+                or self.window not in WINDOWS
+                or self.value != evidence.value
+                or self.sample_count != evidence.sample_count
+                or max(s.collected_at for s in evidence.sources) > self.measured_at
+            ):
+                raise ValueError("CI measurement requires matching population evidence")
+        elif self.ci_evidence is not None:
+            raise ValueError("CI evidence cannot attest another source")
+        return self
 
 
 class MeasurementHealth(Contract):

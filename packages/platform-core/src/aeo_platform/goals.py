@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+from aeo_contracts.ci_metrics import CI_SUCCESS_SOURCE
 from aeo_contracts.events import EventEnvelope
 from aeo_contracts.goals import (
     EngineeringGoal,
@@ -25,6 +26,7 @@ from pydantic import ValidationError
 from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aeo_platform.ci_metrics import read_ci_measurement
 from aeo_platform.goal_models import GoalMeasurement, GoalVersion
 from aeo_platform.models import Asset, AuditEvent, Goal
 from aeo_platform.outbox import append_event
@@ -198,6 +200,7 @@ async def _record_change(
     actor: str,
     now: datetime,
     reason: str | None = None,
+    evidence: dict[str, Any] | None = None,
 ) -> None:
     # Row revision is distinct from the immutable charter version, so lifecycle
     # events never collide with a charter edit in the transactional outbox.
@@ -208,6 +211,8 @@ async def _record_change(
     }
     if reason:
         payload["reason_code"] = reason
+    if evidence is not None:
+        payload["measurement"] = evidence
     correlation_id = uuid4()
     session.add(
         AuditEvent(
@@ -279,6 +284,7 @@ async def _latest_samples(session: AsyncSession, goal: Goal) -> list[Measurement
                         "window": row.observed_value["window"],
                         "value": row.observed_value["value"],
                         "sample_count": row.observed_value["sample_count"],
+                        "ci_evidence": row.observed_value.get("ci_evidence"),
                     }
                 )
             )
@@ -299,9 +305,28 @@ async def goal_health(
             await _resolve_scope(session, principal, spec)
         except GoalError:
             authorized = False
+    samples = await _latest_samples(session, goal) if authorized else []
+    if authorized:
+        ci_current = {}
+        verified = []
+        for sample in samples:
+            if sample.source == CI_SUCCESS_SOURCE:
+                if sample.window not in ci_current:
+                    ci_current[sample.window] = await read_ci_measurement(
+                        session,
+                        goal.tenant_id,
+                        spec.asset_scope,
+                        sample.window,
+                        now=now,
+                        stale_hours=spec.escalation.stale_measurement_hours,
+                    )
+                if ci_current[sample.window] != sample.ci_evidence:
+                    continue
+            verified.append(sample)
+        samples = verified
     result = evaluate_goal_health(
         spec,
-        await _latest_samples(session, goal) if authorized else [],
+        samples,
         goal_version=goal.current_version,
         lifecycle=GoalLifecycle(goal.status),
         last_reviewed_at=goal.last_reviewed_at,
@@ -522,8 +547,37 @@ async def record_goal_measurement(
     Caller must verify source provenance before this method. The sample is
     accepted only for the pinned current version and its declared metric.
     """
-    goal = await _goal(session, tenant_id, goal_id, lock=True)
-    spec = await _spec(session, goal)
+    return await record_goal_measurements(session, tenant_id, goal_id, (sample,), now=now)
+
+
+async def record_goal_measurements(
+    session: AsyncSession,
+    tenant_id: UUID,
+    goal_id: UUID,
+    samples: tuple[MeasurementSample, ...],
+    *,
+    now: datetime,
+) -> dict[str, Any]:
+    """Persist a coherent collection before reevaluating health once."""
+    if not samples or len(samples) > 100 or len({s.metric_id for s in samples}) != len(samples):
+        raise GoalError("goal_measurement_invalid", "Invalid measurement batch", 422)
+    async with session.begin_nested():
+        goal = await _goal(session, tenant_id, goal_id, lock=True)
+        spec = await _spec(session, goal)
+        for sample in samples:
+            await _record_measurement_locked(session, goal, spec, sample, now=now)
+        return await _refresh_locked(session, goal, spec, now=now, actor="service:goal-evaluator")
+
+
+async def _record_measurement_locked(
+    session: AsyncSession,
+    goal: Goal,
+    spec: GoalSpec,
+    sample: MeasurementSample,
+    *,
+    now: datetime,
+) -> None:
+    tenant_id, goal_id = goal.tenant_id, goal.id
     if sample.goal_version != goal.current_version:
         raise GoalError("goal_measurement_version_conflict", "Measurement charter is not current")
     if goal.status == GoalLifecycle.CLOSED.value:
@@ -536,6 +590,22 @@ async def record_goal_measurement(
         or sample.measured_at > now
     ):
         raise GoalError("goal_measurement_invalid", "Measurement does not match the charter", 422)
+    if sample.source == CI_SUCCESS_SOURCE:
+        principal = GoalPrincipal(tenant_id, goal.owner_id)
+        await require_active_member(session, principal)
+        await _resolve_scope(session, principal, spec)
+        current = await read_ci_measurement(
+            session,
+            tenant_id,
+            spec.asset_scope,
+            sample.window,
+            now=now,
+            stale_hours=spec.escalation.stale_measurement_hours,
+        )
+        if current is None or current != sample.ci_evidence:
+            raise GoalError(
+                "goal_measurement_invalid", "CI population is unavailable or changed", 409
+            )
     existing = await session.scalar(
         select(GoalMeasurement).where(
             GoalMeasurement.tenant_id == tenant_id,
@@ -550,15 +620,18 @@ async def record_goal_measurement(
         "value": sample.value,
         "sample_count": sample.sample_count,
     }
+    if sample.ci_evidence is not None:
+        payload["ci_evidence"] = sample.ci_evidence.model_dump(mode="json")
     if existing is not None:
         if existing.source_ref != sample.source or existing.observed_value != payload:
             raise GoalError(
                 "goal_measurement_conflict", "Conflicting measurement at the same timestamp"
             )
     else:
+        measurement_id = uuid4()
         session.add(
             GoalMeasurement(
-                id=uuid4(),
+                id=measurement_id,
                 tenant_id=tenant_id,
                 goal_id=goal_id,
                 goal_version=sample.goal_version,
@@ -576,8 +649,18 @@ async def record_goal_measurement(
             action="goal.measurement_recorded",
             actor="service:goal-measurement",
             now=now,
+            evidence={
+                "measurement_id": str(measurement_id),
+                "metric_id": sample.metric_id,
+                "sample_count": sample.sample_count,
+                "measured_at": sample.measured_at.isoformat(),
+                "population_digests": [
+                    source.population_digest for source in sample.ci_evidence.sources
+                ]
+                if sample.ci_evidence
+                else [],
+            },
         )
-    return await _refresh_locked(session, goal, spec, now=now, actor="service:goal-evaluator")
 
 
 async def goal_evidence(
@@ -606,8 +689,24 @@ async def goal_evidence(
         .order_by(AuditEvent.created_at.desc(), AuditEvent.id)
         .limit(limit)
     )
+    measurements = []
+    if view["health"]["scope_authorized"]:
+        spec = await _spec(session, goal)
+        for sample in await _latest_samples(session, goal):
+            if sample.ci_evidence is not None:
+                current = await read_ci_measurement(
+                    session,
+                    goal.tenant_id,
+                    spec.asset_scope,
+                    sample.window,
+                    now=now,
+                    stale_hours=spec.escalation.stale_measurement_hours,
+                )
+                if current == sample.ci_evidence:
+                    measurements.append(sample.model_dump(mode="json"))
     return {
         "goal": view,
+        "measurement_evidence": measurements,
         "versions": [
             {
                 "version": row.version,

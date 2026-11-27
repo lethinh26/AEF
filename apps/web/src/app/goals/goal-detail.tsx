@@ -99,6 +99,19 @@ function GoalHistory({ goalId, revision, disabled, onAccessLost }: { goalId: str
     {open && result?.error && <p role="alert" className="goal-error">{result.error} Close and reopen history to retry.</p>}
     {open && result?.data && <>
       {result.data.goal.row_version !== revision && <p className="goal-warning">The goal changed since this detail view was loaded. Refresh the goal before acting.</p>}
+      {(result.data.measurement_evidence ?? []).map((measurement) => <details
+        key={measurement.metric_id} className="goal-history-entry">
+        <summary><strong>{measurement.metric_id} · CI population evidence</strong><span>{measurement.sample_count} runs · {measurement.window}</span></summary>
+        <p>Calculated {formatTime(measurement.measured_at)} from the latest completed workflow attempts, per repository.</p>
+        {measurement.ci_evidence.sources.map((source) => <div key={source.source_id}>
+          <p><strong>{source.successful} / {source.total} successful</strong> · Poll {formatTime(source.collected_at)}</p>
+          <p>Asset <code>{source.asset_id}</code></p>
+          <p>Population digest <code>{source.population_digest}</code></p>
+          <details><summary>{source.observation_ids.length} observation references</summary>
+            <pre>{source.observation_ids.join("\n") || "No completed runs in this window."}</pre>
+          </details>
+        </div>)}
+      </details>)}
       <div className="goal-history">
         <div><h3>Versions <small>Latest 50</small></h3>{result.data.versions.map((version) => <details key={version.version} className="goal-history-entry">
           <summary><strong>Charter v{version.version}</strong><span>{formatTime(version.created_at)}</span></summary>

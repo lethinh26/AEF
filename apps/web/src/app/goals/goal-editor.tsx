@@ -85,6 +85,12 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
       setValidation("Mission budget must fit within the monthly budget. Branch-only goals require a positive mission budget.");
       return;
     }
+    if (metrics.some((m) => m.source.trim() === "github://actions/run-success-rate" &&
+        (!["1d", "7d", "14d", "30d"].includes(m.window.trim()) ||
+         Number(m.target) < 0 || Number(m.target) > 1))) {
+      setValidation("GitHub Actions success rate uses a 1d, 7d, 14d or 30d window and a target from 0 to 1.");
+      return;
+    }
     const guardrails: Guardrail[] = guards.map((g) => g.id.trim()
       ? { id: g.id.trim(), expression: g.expression.trim() } : g.expression.trim());
     await onSave({
@@ -132,7 +138,8 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
                 {field("Minimum samples", <input required type="number" min="1" step="1" value={metric.samples} onChange={(e) => patchMetric(metric.key, "samples", e.target.value)} />)}
               </div>
               {field("SLI definition", <input required maxLength={1024} value={metric.sli} onChange={(e) => patchMetric(metric.key, "sli", e.target.value)} />)}
-              {field("Measurement source", <input required maxLength={1024} placeholder="otel://..." value={metric.source} onChange={(e) => patchMetric(metric.key, "source", e.target.value)} />)}
+              {field("Measurement source", <input required maxLength={1024} placeholder="github://actions/run-success-rate" value={metric.source} onChange={(e) => patchMetric(metric.key, "source", e.target.value)} />,
+                "The worker supports github://actions/run-success-rate: successful latest completed attempts divided by completed runs created in the window (1d, 7d, 14d or 30d). Other sources require a configured collector.")}
               {metrics.length > 1 && <button type="button" className="goal-text-button" onClick={() => setMetrics(metrics.filter((m) => m.key !== metric.key))}>Remove metric {index + 1}</button>}
             </fieldset>)}
           </div>

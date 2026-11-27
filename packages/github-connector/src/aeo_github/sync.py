@@ -85,6 +85,10 @@ async def collect_repository_snapshot(
 
     if not all(isinstance(items, list) for items in (commits, pulls, issues)):
         raise ValueError("GitHub list endpoint returned an invalid payload")
+    if not isinstance(workflow_runs, list) or any(
+        not isinstance(item, dict) for item in workflow_runs
+    ):
+        raise ValueError("GitHub workflow list contains an invalid item")
     classification = "internal" if repository_data.get("private") else "public"
     observations = [normalize_repository(repository_data)]
     observations.extend(
