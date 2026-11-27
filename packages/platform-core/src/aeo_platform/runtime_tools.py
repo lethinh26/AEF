@@ -127,24 +127,36 @@ class RuntimeToolGateway:
         access: RuntimeAccess,
         call: NativeCall,
     ) -> RuntimeToolOutput:
-        tool = next(
-            (tool for tool in self.registry.available(access) if tool.name == call.name), None
-        )
-        if tool is None:
-            raise RuntimeDenied(RuntimeReason.UNKNOWN_TOOL)
-        scan_egress(call.arguments)
-        try:
-            # Strict schema validation before resolving targets or acquiring a permit.
-            arguments = tool.argument_model.model_validate(call.arguments, strict=True)
-            normalized = arguments.model_dump(mode="json")
-            scan_egress(normalized)
-            args_digest = digest_tool_arguments(normalized)
-        except RuntimeDenied:
-            raise
-        except (ValidationError, TypeError, ValueError):
-            raise RuntimeDenied(RuntimeReason.INVALID_TOOL_ARGUMENTS) from None
+        # A parsed native proposal has a bounded protocol call ID even if the
+        # tool is unavailable or its arguments are invalid. Record a closed
+        # denial before returning; never hash or retain unvalidated arguments.
         call_digest = sha256_bytes(call.call_id.encode("ascii"))
         operation_id = uuid5(binding.run_id, "tool:" + call_digest)
+        try:
+            tool = next(
+                (tool for tool in self.registry.available(access) if tool.name == call.name), None
+            )
+            if tool is None:
+                raise RuntimeDenied(RuntimeReason.UNKNOWN_TOOL)
+            scan_egress(call.arguments)
+            try:
+                # Strict schema validation before target resolution or permit acquisition.
+                arguments = tool.argument_model.model_validate(call.arguments, strict=True)
+                normalized = arguments.model_dump(mode="json")
+                scan_egress(normalized)
+                args_digest = digest_tool_arguments(normalized)
+            except (ValidationError, TypeError, ValueError):
+                raise RuntimeDenied(RuntimeReason.INVALID_TOOL_ARGUMENTS) from None
+        except RuntimeDenied as error:
+            await self.ledger.tool_trace(
+                binding,
+                operation_id=operation_id,
+                phase="denied",
+                args_digest=None,
+                call_digest=call_digest,
+                reason=error.reason,
+            )
+            raise
         await self.ledger.tool_trace(
             binding,
             operation_id=operation_id,

@@ -313,7 +313,7 @@ class PostgresRuntimeLedger:
         *,
         operation_id: UUID,
         phase: str,
-        args_digest: str,
+        args_digest: str | None,
         call_digest: str,
         decision_id: UUID | None = None,
         permit_id: UUID | None = None,
@@ -321,6 +321,10 @@ class PostgresRuntimeLedger:
         reason: RuntimeReason | None = None,
     ):
         if phase not in ("proposed", "claimed", "completed", "denied", "uncertain"):
+            raise RuntimeDenied(RuntimeReason.AUDIT_UNAVAILABLE)
+        if args_digest is None and (
+            phase != "denied" or decision_id is not None or permit_id is not None
+        ):
             raise RuntimeDenied(RuntimeReason.AUDIT_UNAVAILABLE)
         try:
             async with self.sessions() as session, session.begin():

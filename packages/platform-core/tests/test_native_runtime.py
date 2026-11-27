@@ -88,6 +88,15 @@ async def test_invalid_unsafe_unknown_tool_proposals_stop_before_execution(kwarg
     assert not h.tool.executions and not h.store.claims
     assert h.ledger.events[0][0] == "started"
     assert h.ledger.events[1][0] == "settled"
+    if kwargs.get("name") == "host_shell_exec" or kwargs.get("arguments") in (
+        '{"path":1}',
+        '{"path":"fixture.txt","extra":true}',
+        "{}",
+    ):
+        phase, denial = h.ledger.events[-1]
+        assert phase == "tool" and denial["phase"] == "denied"
+        assert denial["reason"] == reason and denial["args_digest"] is None
+        assert "decision_id" not in denial and "permit_id" not in denial
 
 
 @pytest.mark.asyncio
