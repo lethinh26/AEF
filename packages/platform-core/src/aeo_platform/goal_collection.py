@@ -105,11 +105,15 @@ async def collect_goal_ci_measurements(
     now: datetime,
     cursor: UUID | None = None,
     limit: int = 50,
+    tenant_scope: UUID | None = None,
 ) -> CollectionSweep:
+    """Collect measurements globally or within one trusted tenant scope."""
     if not 1 <= limit <= 100 or now.utcoffset() is None:
         raise ValueError("Invalid measurement sweep bounds")
     async with factory() as session:
         query = select(Goal.id, Goal.tenant_id).where(Goal.status.in_(_COLLECTABLE))
+        if tenant_scope is not None:
+            query = query.where(Goal.tenant_id == tenant_scope)
         if cursor is not None:
             query = query.where(Goal.id > cursor)
         rows = (await session.execute(query.order_by(Goal.id).limit(limit))).all()

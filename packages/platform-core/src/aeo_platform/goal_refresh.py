@@ -31,13 +31,17 @@ async def refresh_active_goals(
     now: datetime,
     cursor: UUID | None = None,
     limit: int = 50,
+    tenant_scope: UUID | None = None,
 ) -> GoalSweep:
+    """Sweep all active goals, or restrict a trusted worker to one tenant."""
     if not 1 <= limit <= 100:
         raise ValueError("Sweep limit must be between 1 and 100")
     if now.utcoffset() is None:
         raise ValueError("Sweep time must be timezone aware")
     async with factory() as session:
         statement = select(Goal.id, Goal.tenant_id).where(Goal.status == GoalLifecycle.ACTIVE.value)
+        if tenant_scope is not None:
+            statement = statement.where(Goal.tenant_id == tenant_scope)
         if cursor is not None:
             statement = statement.where(Goal.id > cursor)
         rows = list((await session.execute(statement.order_by(Goal.id).limit(limit))).all())

@@ -50,6 +50,45 @@ membership are checked for scope, and stale or insufficient measurements do
 not establish write eligibility. Evidence and audit are accessible through
 `GET /v1/goals/{id}/evidence` with owner checks.
 
+### Owner denial audit (G01)
+
+Goal ownership is derived from the verified resource-server principal, not the
+charter body. Authenticated mutation denials after membership revocation,
+including denial of a formerly successful idempotent replay, append a rejected
+audit with the response correlation ID in the existing transaction. They do
+not create a Goal, advance its revision, publish an outbox event, claim a new
+idempotency key before membership authorization, or replace a previously
+stored success. A replay that has lost authorization never returns cached
+Goal data.
+
+For a direct Goal mutation in local observer mode, the API still returns 401.
+Only the actual server-selected local context and an existing active local
+organization can receive a `goal_owner_missing` audit. Its actor is
+`anonymous:local_observer`; no human owner or tenant is created, and no request
+body or raw headers are retained. The direct API returns `X-Correlation-ID`
+only after that audit has committed. If local organization or audit storage is
+unavailable, the request remains denied without a fabricated audit receipt.
+Reads retain their existing unauthenticated denial behavior.
+
+This does not provide durable audit for requests rejected before authentication
+or at the browser proxy: an unverified tenant selector must never determine an
+audit tenant. G01 remains partial pending a trusted non-tenant security audit
+sink for those ingress paths. The opt-in test
+`test_goal_denial_audit_trusted_ingress` checks committed audit correlation and
+unchanged Goal/version/outbox/idempotency state, using actual membership SQL
+with controlled token introspection and revocation timing in an isolated
+fixture tenant. Its PostgreSQL execution requires the authorized disposable
+fixture; database-free route tests alone do not verify persistence.
+
+The authorized existing-schema regression passed 22 goal route, PostgreSQL
+goal integration, and CI collection/health pipeline tests (6.20 seconds,
+50 warnings). The original health-sweep test failed once because a global
+sweep assumed an otherwise empty fixture database; the selected row degraded.
+Its ownership was not established and no unrelated fixture was inspected,
+deleted or reset to make the test pass. Both trusted sweep functions now
+accept an optional tenant scope, and these tests restrict sweeps to their
+own tenant. The scheduled worker's default global sweep is unchanged.
+
 ### Measurable guardrails and charter compatibility
 
 The charter editor and API support metric guardrails with this JSON shape:

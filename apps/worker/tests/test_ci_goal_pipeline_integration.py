@@ -190,7 +190,9 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
             assert quality["poll"]["receipt"]["inserted"] == 4
             assert quality["poll"]["receipt"]["collection_counts"]["repository_snapshot"] == 1
             assert quality["lag"]["valid_lag_count"] == 4
-        sweep = await collect_goal_ci_measurements(factory, now=datetime.now(UTC))
+        sweep = await collect_goal_ci_measurements(
+            factory, now=datetime.now(UTC), tenant_scope=tenant
+        )
         assert sweep.recorded == 2 and sweep.failed == 0
         async with factory.begin() as session:
             current = await get_goal(session, principal, goal_id, now=datetime.now(UTC))
@@ -224,7 +226,9 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
                 obs = await session.get(Observation, UUID(identity))
                 body = await store.get_bytes(obs.payload_ref.removeprefix("artifact://"))
                 assert obs.payload_digest == "sha256:" + hashlib.sha256(body).hexdigest()
-        replay = await collect_goal_ci_measurements(factory, now=datetime.now(UTC))
+        replay = await collect_goal_ci_measurements(
+            factory, now=datetime.now(UTC), tenant_scope=tenant
+        )
         assert replay.recorded == 0
         # A newer successful poll changes BOTH metric windows, in one coherent batch.
         runs[1] = {
@@ -242,7 +246,9 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
             assert quality["poll"]["receipt"]["inserted"] == 1
             assert quality["poll"]["receipt"]["duplicates"] == 3
             assert quality["poll"]["receipt"]["duplicate_fraction"] == 0.75
-        changed = await collect_goal_ci_measurements(factory, now=datetime.now(UTC))
+        changed = await collect_goal_ci_measurements(
+            factory, now=datetime.now(UTC), tenant_scope=tenant
+        )
         assert changed.recorded == 2 and changed.failed == 0
         async with factory.begin() as session:
             active = await get_goal(session, principal, goal_id, now=datetime.now(UTC))
@@ -259,7 +265,7 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
             unhealthy = await get_goal(session, principal, goal_id, now=datetime.now(UTC))
             assert not unhealthy["health"]["write_eligible"]
             assert all(m["value"] is None for m in unhealthy["health"]["measurements"])
-        degraded = await refresh_active_goals(factory, now=datetime.now(UTC))
+        degraded = await refresh_active_goals(factory, now=datetime.now(UTC), tenant_scope=tenant)
         assert degraded.degraded == 1
         async with factory.begin() as session:
             await session.execute(

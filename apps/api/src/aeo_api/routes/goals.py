@@ -1,12 +1,13 @@
 """Goal OS control routes. Authentication must be established by the host."""
 
+import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
 from aeo_contracts.goals import GoalSpec
-from aeo_platform.db import get_session
+from aeo_platform.db import get_session, get_session_factory
 from aeo_platform.goal_economics import goal_economics
 from aeo_platform.goals import (
     GoalError,
@@ -26,21 +27,66 @@ from aeo_platform.idempotency import (
     complete_idempotency,
     request_hash,
 )
-from aeo_platform.models import AuditEvent
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from aeo_platform.models import AuditEvent, Organization
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from aeo_api.auth import Access
+from aeo_api.auth import LOCAL_ACCESS, Access
 
 router = APIRouter(prefix="/v1/goals", tags=["goals"])
 
 
-def get_goal_principal(access: Access) -> GoalPrincipal:
+def _mutation_operation(request: Request) -> str | None:
+    """Allowlisted route identities only; never audit raw URL/body fields."""
+    route = getattr(request.scope.get("route"), "name", None)
+    if request.method == "PATCH" and route == "goals_replace_charter":
+        return "goal.replace_charter"
+    if request.method != "POST":
+        return None
+    if route == "goals_create":
+        return "goal.create"
+    if route == "goals_reopen":
+        return "goal.reopen"
+    if route == "goals_action":
+        action = request.path_params.get("action")
+        if action in {"validate", "activate", "suspend", "close", "review", "evaluate"}:
+            return f"goal.{action}"
+    return None
+
+
+async def get_goal_principal(access: Access, request: Request) -> GoalPrincipal:
     """Trust only the resource server's verified identity."""
     if access.user_id is None:
-        raise HTTPException(status_code=401, detail="Authenticated goal owner is required")
+        # Only the actual server-selected local observer context is attributable
+        # to a tenant without a human. Never use a client tenant selector here.
+        operation = _mutation_operation(request)
+        correlation_id = None
+        if access is LOCAL_ACCESS and operation is not None:
+            try:
+                async with get_session_factory().begin() as session:
+                    correlation_id = await _record_rejection(
+                        session,
+                        tenant_id=access.tenant_id,
+                        actor="anonymous:local_observer",
+                        operation=operation,
+                        resource_id="uncreated" if operation == "goal.create" else "unattributed",
+                        reason_code="goal_owner_missing",
+                        active_tenant_only=True,
+                    )
+            except SQLAlchemyError:
+                # A failed audit cannot authorize an anonymous mutation, and
+                # no correlation header may imply a committed audit.
+                correlation_id = None
+                logging.getLogger(__name__).warning("Local goal owner denial audit unavailable")
+        raise HTTPException(
+            status_code=401,
+            detail="Authenticated goal owner is required",
+            headers={"X-Correlation-ID": str(correlation_id)} if correlation_id else None,
+        )
     return GoalPrincipal(access.tenant_id, access.user_id)
 
 
@@ -90,6 +136,60 @@ def _goal_response(body: dict[str, Any], status: int = 200) -> JSONResponse:
     return JSONResponse(status_code=status, content=body, headers=headers)
 
 
+async def _record_rejection(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor: str,
+    operation: str,
+    resource_id: str,
+    reason_code: str,
+    active_tenant_only: bool = False,
+) -> UUID | None:
+    """Append in the caller's transaction, only for a trusted existing tenant."""
+    statement = select(Organization.id).where(Organization.id == tenant_id)
+    if active_tenant_only:
+        statement = statement.where(Organization.status == "active")
+    # Protect the FK until the audit transaction commits; never bootstrap an
+    # organization for a denial or try another tenant when it is unavailable.
+    if await session.scalar(statement.with_for_update(read=True, key_share=True)) != tenant_id:
+        return None
+    correlation_id = uuid4()
+    session.add(
+        AuditEvent(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            actor=actor,
+            action=operation,
+            resource_type="goal",
+            resource_id=resource_id,
+            outcome="rejected",
+            reason_code=reason_code,
+            correlation_id=correlation_id,
+            details={},
+        )
+    )
+    return correlation_id
+
+
+async def _mutation_error(
+    session: AsyncSession,
+    principal: GoalPrincipal,
+    operation: str,
+    goal_id: UUID | None,
+    error: GoalError,
+) -> dict[str, Any]:
+    correlation_id = await _record_rejection(
+        session,
+        tenant_id=principal.tenant_id,
+        actor=f"human_user:{principal.user_id}",
+        operation=operation,
+        resource_id=str(goal_id) if goal_id else "uncreated",
+        reason_code=error.code,
+    )
+    return _error(error, correlation_id)
+
+
 async def _mutate(
     session: AsyncSession,
     principal: GoalPrincipal,
@@ -108,7 +208,8 @@ async def _mutate(
         try:
             await require_active_member(session, principal)
         except GoalError as error:
-            return _goal_response(_error(error), error.status)
+            result = await _mutation_error(session, principal, operation, goal_id, error)
+            return _goal_response(result, error.status)
         try:
             record, previous = await claim_idempotency_key(
                 session,
@@ -126,7 +227,8 @@ async def _mutate(
                 try:
                     await authorize_goal_replay(session, principal, previous)
                 except GoalError as error:
-                    return _goal_response(_error(error), error.status)
+                    result = await _mutation_error(session, principal, operation, goal_id, error)
+                    return _goal_response(result, error.status)
             response = _goal_response(previous, record.response_status or response_status)
             response.headers["Idempotency-Replayed"] = "true"
             return response
@@ -136,23 +238,8 @@ async def _mutate(
         except GoalError as error:
             # The failed operation's state/outbox is rolled back. Only the
             # rejected decision is retained, together with its replay response.
-            correlation_id = uuid4()
-            result = _error(error, correlation_id)
+            result = await _mutation_error(session, principal, operation, goal_id, error)
             response_status = error.status
-            session.add(
-                AuditEvent(
-                    id=uuid4(),
-                    tenant_id=principal.tenant_id,
-                    actor=f"human_user:{principal.user_id}",
-                    action=operation,
-                    resource_type="goal",
-                    resource_id=str(goal_id) if goal_id else "uncreated",
-                    outcome="rejected",
-                    reason_code=error.code,
-                    correlation_id=correlation_id,
-                    details={},
-                )
-            )
         complete_idempotency(record, response_status=response_status, response_body=result)
     return _goal_response(result, response_status)
 
