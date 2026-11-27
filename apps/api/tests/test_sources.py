@@ -89,7 +89,10 @@ async def test_github_sync_queues_public_sources_without_private_token(monkeypat
     async def configured_sources(_session):
         return [public_source, private_source]
 
-    async def queue_sources(_session, *, force, allowed_repositories):
+    async def queue_sources(_session, *, force, allowed_repositories, tenant_id):
+        from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
+
+        assert tenant_id == LOCAL_ORGANIZATION_ID
         assert force is True
         assert allowed_repositories == ["lethinh26/Clucky"]
         assert public_source.status == "active"

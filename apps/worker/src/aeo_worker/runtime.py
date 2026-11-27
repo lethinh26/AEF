@@ -8,7 +8,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import structlog
-from aeo_platform.bootstrap import ensure_configured_github_sources
+from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID, ensure_configured_github_sources
 from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
 from aeo_platform.logging import configure_logging
@@ -446,7 +446,8 @@ async def run_worker(
                 async with factory() as session:
                     async with session.begin():
                         queued = await queue_due_github_syncs(
-                            session, allowed_repositories=allowed_repositories
+                            session, allowed_repositories=allowed_repositories,
+                            tenant_id=LOCAL_ORGANIZATION_ID,
                         )
                 if queued:
                     logger.info("github_sync_jobs_scheduled", count=len(queued))

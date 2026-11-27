@@ -28,6 +28,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aeo_api.auth import LOCAL_ACCESS, Access, require_local_observer
+
 router = APIRouter(prefix="/v1", tags=["opportunities"])
 
 
@@ -48,6 +50,7 @@ class OpportunityTriageRequest(BaseModel):
 async def list_opportunities(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     evidence_count = (
         select(func.count(OpportunityEvidence.id))
@@ -60,7 +63,7 @@ async def list_opportunities(
     )
     rows = await session.execute(
         select(Opportunity, evidence_count)
-        .where(Opportunity.tenant_id == LOCAL_ORGANIZATION_ID)
+        .where(Opportunity.tenant_id == access.tenant_id, access.opportunity_scope())
         .order_by(Opportunity.updated_at.desc())
         .limit(limit)
     )
@@ -86,7 +89,8 @@ async def list_opportunities(
                 & (Finding.id == OpportunityEvidence.finding_id),
             )
             .where(
-                OpportunityEvidence.tenant_id == LOCAL_ORGANIZATION_ID,
+                OpportunityEvidence.tenant_id == access.tenant_id,
+                access.observation_scope(),
                 OpportunityEvidence.opportunity_id.in_(opportunity_ids),
             )
             .order_by(Observation.occurred_at.desc())
@@ -129,7 +133,9 @@ async def list_opportunities(
 async def recompute_opportunities(
     session: Annotated[AsyncSession, Depends(get_session)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
+    require_local_observer(access)
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     async with session.begin():
@@ -207,7 +213,9 @@ async def triage_opportunity(
     request: OpportunityTriageRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
+    require_local_observer(access)
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     status_by_action = {

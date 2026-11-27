@@ -9,6 +9,7 @@ import structlog
 from aeo_contracts.events import EventEnvelope
 from aeo_github import GitHubAPIError, GitHubClient, collect_repository_snapshot
 from aeo_github.normalize import parse_timestamp, redact_observation
+from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
 from aeo_platform.config import get_settings, runtime_redactor
 from aeo_platform.db import get_session_factory
 from aeo_platform.models import (
@@ -210,6 +211,10 @@ async def handle_github_sync(
             )
             if source is None:
                 raise ValueError("GitHub source connection does not exist")
+            if source.tenant_id != LOCAL_ORGANIZATION_ID:
+                raise ValueError("Global observer credentials cannot access another tenant")
+            if source.provider != "github" or source.external_id not in settings.github_repositories:
+                raise ValueError("GitHub source is outside the configured observer scope")
             if source.status != "active":
                 source.sync_status = "idle"
                 return

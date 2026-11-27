@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from aeo_api.auth import AccessContext, get_access_context
 from aeo_api.main import create_app
 from aeo_platform.db import get_session
 from aeo_platform.models import (
@@ -110,8 +111,8 @@ async def test_world_api_returns_tenant_scoped_assets_and_claim_provenance(monke
                     )
                 )
 
-        monkeypatch.setattr("aeo_api.routes.world.LOCAL_ORGANIZATION_ID", tenant_id)
         application = create_app()
+        application.dependency_overrides[get_access_context] = lambda: AccessContext(tenant_id)
 
         async def override_session():
             async with session_factory() as session:

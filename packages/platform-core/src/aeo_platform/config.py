@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 from urllib.parse import quote, unquote, urlsplit
 
 from aeo_contracts.redaction import Redactor
@@ -26,6 +27,12 @@ class Settings(BaseSettings):
     github_repositories: list[str] = ["lethinh26/Clucky", "lethinh26/Llms-System"]
     github_public_repositories: list[str] = ["lethinh26/Clucky"]
     github_sync_interval_seconds: int = Field(default=900, ge=60, le=86_400)
+    auth_mode: Literal["local_observer", "oidc"] = "local_observer"
+    oidc_issuer: str | None = None
+    oidc_introspection_url: str | None = None
+    oidc_client_id: str | None = None
+    oidc_client_secret: SecretStr | None = None
+    oidc_audience: str | None = None
 
     @property
     def github_token_value(self) -> str | None:
@@ -48,6 +55,7 @@ def runtime_redactor(settings: Settings | None = None) -> Redactor:
         settings.github_token_value,
         settings.s3_secret_key,
         unquote(db_password) if db_password else None,
+        settings.oidc_client_secret.get_secret_value() if settings.oidc_client_secret else None,
     )
     variants = {variant for value in values if value for variant in (value, quote(value, safe=""))}
     return Redactor(tuple(variants))

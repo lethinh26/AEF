@@ -22,6 +22,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aeo_api.auth import LOCAL_ACCESS, Access, require_local_observer
+
 router = APIRouter(prefix="/v1", tags=["sources", "evidence"])
 
 
@@ -41,9 +43,12 @@ def _has_unknown_retry_deadline(source: SourceConnection) -> bool:
 
 
 @router.get("/sources")
-async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -> dict[str, Any]:
-    async with session.begin():
-        await ensure_configured_github_sources(session)
+async def list_sources(
+    session: Annotated[AsyncSession, Depends(get_session)], access: Access = LOCAL_ACCESS,
+) -> dict[str, Any]:
+    if access.local:
+        async with session.begin():
+            await ensure_configured_github_sources(session)
 
     rows = await session.execute(
         select(SourceConnection, Asset)
@@ -53,7 +58,8 @@ async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -
             & (Asset.id == SourceConnection.asset_id),
         )
         .where(
-            SourceConnection.tenant_id == LOCAL_ORGANIZATION_ID,
+            SourceConnection.tenant_id == access.tenant_id,
+            access.asset_scope(SourceConnection.asset_id),
             SourceConnection.provider == "github",
         )
         .order_by(SourceConnection.external_id)
@@ -80,7 +86,7 @@ async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -
                 "retry_after_at": connection.retry_after_at,
                 "last_error_code": connection.last_error_code,
                 "credential_required": (
-                    not bool(settings.github_token_value)
+                    access.local and not bool(settings.github_token_value)
                     and connection.external_id not in settings.github_public_repositories
                 ),
             }
@@ -88,9 +94,9 @@ async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -
 
     return {
         "repositories": sources,
-        "github_credential_configured": bool(settings.github_token_value),
-        "github_public_repositories": settings.github_public_repositories,
-        "sync_available": bool(settings.github_token_value or settings.github_public_repositories),
+        "github_credential_configured": access.local and bool(settings.github_token_value),
+        "github_public_repositories": settings.github_public_repositories if access.local else [],
+        "sync_available": access.local and bool(settings.github_token_value or settings.github_public_repositories),
         "sync_interval_seconds": settings.github_sync_interval_seconds,
         "mode": "read_only",
     }
@@ -100,7 +106,9 @@ async def list_sources(session: Annotated[AsyncSession, Depends(get_session)]) -
 async def sync_github_sources(
     session: Annotated[AsyncSession, Depends(get_session)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
+    require_local_observer(access)
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     settings = get_settings()
@@ -133,7 +141,8 @@ async def sync_github_sources(
                 source.next_sync_at = datetime.now(UTC)
                 source.last_error_code = None
         queued = await queue_due_github_syncs(
-            session, force=True, allowed_repositories=allowed_repositories
+            session, force=True, allowed_repositories=allowed_repositories,
+            tenant_id=LOCAL_ORGANIZATION_ID,
         )
         requires_credential = [
             source.external_id
@@ -155,6 +164,7 @@ async def list_observations(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     source_id: UUID | None = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     statement = (
         select(Observation, Asset)
@@ -162,7 +172,7 @@ async def list_observations(
             Asset,
             (Asset.tenant_id == Observation.tenant_id) & (Asset.id == Observation.asset_id),
         )
-        .where(Observation.tenant_id == LOCAL_ORGANIZATION_ID)
+        .where(Observation.tenant_id == access.tenant_id, access.observation_scope())
         .order_by(Observation.observed_at.desc())
         .limit(limit)
     )
@@ -170,7 +180,8 @@ async def list_observations(
         connection = await session.scalar(
             select(SourceConnection).where(
                 SourceConnection.id == source_id,
-                SourceConnection.tenant_id == LOCAL_ORGANIZATION_ID,
+                SourceConnection.tenant_id == access.tenant_id,
+                access.asset_scope(SourceConnection.asset_id),
             )
         )
         if connection is None:
@@ -203,12 +214,14 @@ async def list_observations(
 
 @router.get("/observations/{observation_id}")
 async def get_observation(
-    observation_id: UUID, session: Annotated[AsyncSession, Depends(get_session)]
+    observation_id: UUID, session: Annotated[AsyncSession, Depends(get_session)],
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     observation = await session.scalar(
         select(Observation).where(
             Observation.id == observation_id,
-            Observation.tenant_id == LOCAL_ORGANIZATION_ID,
+            Observation.tenant_id == access.tenant_id,
+            access.observation_scope(),
         )
     )
     if observation is None:

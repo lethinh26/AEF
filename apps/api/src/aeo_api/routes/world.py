@@ -1,12 +1,13 @@
 from typing import Annotated, Any
 from uuid import UUID
 
-from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
 from aeo_platform.db import get_session
 from aeo_platform.models import Asset, Claim, ClaimEvidence, Observation, SourceConnection
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from aeo_api.auth import LOCAL_ACCESS, Access
 
 router = APIRouter(prefix="/v1/world", tags=["world-model"])
 
@@ -15,10 +16,11 @@ router = APIRouter(prefix="/v1/world", tags=["world-model"])
 async def list_world_assets(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     assets = await session.scalars(
         select(Asset)
-        .where(Asset.tenant_id == LOCAL_ORGANIZATION_ID)
+        .where(Asset.tenant_id == access.tenant_id, access.asset_scope(Asset.id))
         .order_by(Asset.name)
         .limit(limit)
     )
@@ -26,19 +28,21 @@ async def list_world_assets(
     for asset in assets:
         source = await session.scalar(
             select(SourceConnection).where(
-                SourceConnection.tenant_id == LOCAL_ORGANIZATION_ID,
+                SourceConnection.tenant_id == access.tenant_id,
                 SourceConnection.asset_id == asset.id,
             )
         )
         observation_count = await session.scalar(
             select(func.count(Observation.id)).where(
-                Observation.tenant_id == LOCAL_ORGANIZATION_ID,
+                Observation.tenant_id == access.tenant_id,
+                access.observation_scope(),
                 Observation.asset_id == asset.id,
             )
         )
         claim_count = await session.scalar(
             select(func.count(Claim.id)).where(
-                Claim.tenant_id == LOCAL_ORGANIZATION_ID,
+                Claim.tenant_id == access.tenant_id,
+                access.claim_scope(),
                 Claim.subject_ref == asset.canonical_ref,
                 Claim.status == "active",
             )
@@ -77,12 +81,14 @@ async def list_world_claims(
     asset_id: UUID | None = None,
     include_superseded: bool = False,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     if asset_id is not None:
         asset = await session.scalar(
             select(Asset).where(
                 Asset.id == asset_id,
-                Asset.tenant_id == LOCAL_ORGANIZATION_ID,
+                Asset.tenant_id == access.tenant_id,
+                access.asset_scope(Asset.id),
             )
         )
         if asset is None:
@@ -94,7 +100,7 @@ async def list_world_claims(
             Asset,
             (Asset.tenant_id == Claim.tenant_id) & (Asset.canonical_ref == Claim.subject_ref),
         )
-        .where(Claim.tenant_id == LOCAL_ORGANIZATION_ID)
+        .where(Claim.tenant_id == access.tenant_id, access.asset_scope(Asset.id), access.claim_scope())
         .order_by(Claim.last_seen_at.desc(), Claim.predicate)
         .limit(limit)
     )
@@ -118,7 +124,8 @@ async def list_world_claims(
                 & (Observation.id == ClaimEvidence.observation_id),
             )
             .where(
-                ClaimEvidence.tenant_id == LOCAL_ORGANIZATION_ID,
+                ClaimEvidence.tenant_id == access.tenant_id,
+                access.observation_scope(),
                 ClaimEvidence.claim_id.in_(claim_ids),
             )
             .order_by(ClaimEvidence.created_at.desc())

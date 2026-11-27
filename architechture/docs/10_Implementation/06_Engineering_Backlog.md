@@ -2,19 +2,24 @@
 
 > Đây là backlog tổ chức theo phụ thuộc và testability, **không phải yêu cầu làm tất cả trong V1**. Mã `P0` = bắt buộc trước mọi write action, `P1` = vertical slice, `P2` = nghiên cứu mở rộng. Mỗi story chỉ hoàn thành khi có test và observability tương ứng.
 
-## Implementation snapshot — 2026-11-22
+## Implementation snapshot — 2026-11-27
 
 | Story | Current state | Implemented boundary |
 |---|---|---|
+| `G-01`–`G-03` | Partial | Typed charter/SLIs/budget, owner and scope checks, lifecycle, fresh-version measurements, optimistic concurrency, idempotency, audit/outbox and authenticated API. Trusted collection and scheduled refresh are not connected |
+| `G-04`, `G-07` | Partial | Goal detail, evidence, freshness, review interval and evaluation service; alert delivery and end-to-end authenticated operation remain open |
 | `I-01` | Partial | GitHub REST GET-only connector, two configured repositories (`Clucky` and `New-API` display names), fine-grained read-only PAT configured and private-repository access live-verified |
 | `I-02` | Partial | Commit/PR/issue/workflow metadata ingestion; repository-ID-fenced canonical pagination; 100-page budget; filtered Actions search cap fails closed at 1,000; per-collection replay watermarks (2 days for commits/PRs/issues, 30 days for workflow runs). Webhook signatures are not applicable to polling; CI logs/artifacts are not ingested |
 | `I-03` | Implemented for V0 | Versioned outbox envelope, canonical JSON artifacts, upload-time and read-time SHA-256 verification, durable upload reservations and cross-tenant reference-aware orphan cleanup |
 | `I-04` | Partial | Shared connector/central ingress redaction before hashing and persistence; known runtime secret masking, structured and stdlib log formatting, digest-verified redacted observation previews. Independent model egress gate, historical artifact remediation and real CI-log coverage remain open |
 | `I-05` | Partial | Repository assets and metadata only; branch, service, owner and dependency inventory remain open |
 | `I-06` | Partial | Five direct repository metadata predicates with observation provenance; richer bitemporal verification/conflict model remains open |
-| `I-07` | Partial | Local tenant-scoped asset and claim read APIs; authenticated user/asset ACL enforcement remains open |
+| `I-07` | Partial | Authenticated tenant and active asset ACL filters on observer reads and derived evidence, including aggregate counts. Full temporal world snapshot/index and data-class permissions remain open |
 | `O-01` | Implemented for V0 | Deterministic repeated-CI-failure candidate with linked observations and human triage |
 | `D-04` | Partial | Unique per-claim worker lease owner, 30-second heartbeat, five-minute lease, handler cancellation and transaction-level lease fencing; broader mission/resource reservations remain open |
+| `D-01`, `M-04` | Partial | Typed eligibility/action policy and fail-closed gateway/permit protocol; persistent authorization adapter and actual connector PEPs remain open |
+| `S-01` | Partial | RFC 7662 access-token validation, issuer/subject binding, tenant membership, read ACLs and revocation checks; shared-deployment SSO provisioning and live provider/browser acceptance remain open |
+| `S-03`, `S-06` | Partial | Scoped control and revocation policy, action/approval digest binding and one-use permit contracts; durable atomic control, approval and audit integration remains open |
 
 The status above describes the deployed scope, not completion of the broader story wording below.
 

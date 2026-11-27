@@ -62,6 +62,7 @@ async def queue_due_github_syncs(
     force: bool = False,
     allowed_repositories: list[str] | None = None,
     limit: int = 20,
+    tenant_id: UUID | None = None,
 ) -> list[UUID]:
     now = datetime.now(UTC)
     statement = select(SourceConnection).where(
@@ -72,6 +73,8 @@ async def queue_due_github_syncs(
     )
     if not force:
         statement = statement.where(SourceConnection.next_sync_at <= now)
+    if tenant_id is not None:
+        statement = statement.where(SourceConnection.tenant_id == tenant_id)
     if allowed_repositories is not None:
         if not allowed_repositories:
             return []

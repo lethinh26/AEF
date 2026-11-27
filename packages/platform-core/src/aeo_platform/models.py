@@ -64,6 +64,7 @@ class Goal(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
         CheckConstraint("current_version > 0", name="goals_current_version_check"),
+        CheckConstraint("row_version > 0", name="ck_goals_row_version_positive"),
         {"schema": "planning"},
     )
 
@@ -75,6 +76,8 @@ class Goal(Base):
         PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False
     )
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

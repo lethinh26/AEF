@@ -28,6 +28,7 @@ dependencies = [
     { name = "aeo-domain-contracts" },
     { name = "aeo-platform-core" },
     { name = "fastapi" },
+    { name = "httpx" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -36,6 +37,7 @@ requires-dist = [
     { name = "aeo-domain-contracts", editable = "packages/domain-contracts" },
     { name = "aeo-platform-core", editable = "packages/platform-core" },
     { name = "fastapi", specifier = ">=0.115,<1" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.54.0,<1" },
 ]
 
