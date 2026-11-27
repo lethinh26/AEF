@@ -328,6 +328,11 @@ class PinnedHTTPSTransport:
     The trusted caller must use validate_endpoint and pin_endpoint first.
     """
 
+    def __init__(self, *, max_request_bytes: int = 4096) -> None:
+        if type(max_request_bytes) is not int or not 1 <= max_request_bytes <= 131072:
+            raise ProviderFailure(ProbeReason.TRANSPORT_FAILURE)
+        self._max_request_bytes = max_request_bytes
+
     async def post(
         self,
         target: PinnedEndpoint,
@@ -350,7 +355,7 @@ class PinnedHTTPSTransport:
         if (
             type(body) is not bytes
             or not body
-            or len(body) > 4096
+            or len(body) > self._max_request_bytes
             or not 0 < timeout_seconds <= 120
             or type(max_response_bytes) is not int
             or not 1 <= max_response_bytes <= MAX_RESPONSE_BYTES
