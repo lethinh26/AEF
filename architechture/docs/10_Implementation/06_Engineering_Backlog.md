@@ -32,6 +32,31 @@ The status above describes the implemented and locally verified scope, not compl
 
 Verification on 2026-11-27: migrations 0001 through 0006 applied to an isolated PostgreSQL 17 database; all 121 existing Python tests (including 21 PostgreSQL integration tests) passed, as did Ruff and the web typecheck, lint and production build. This is local regression evidence for the observer/world baseline, not evidence of V0 human evaluation, production deployment, or later stories.
 
+### Verification checkpoint — implementation through `626f306`
+
+- `uv run --no-sync pytest -q`: 574 passed, no skips or failures, with a disposable PostgreSQL database and the opt-in Docker fixture tests enabled. The suite emitted 28 non-failing dependency/collection warnings.
+- `uv run --no-sync ruff check apps packages infra/migrations` and `git diff --check`: pass.
+- `uv run --no-sync alembic -c infra/migrations/alembic.ini upgrade head` on a second empty disposable PostgreSQL database: migrations 0001–0011 applied. `alembic check`: no new upgrade operations detected.
+- `pnpm typecheck:web`, `pnpm lint:web`, `pnpm build:web`: pass. `node --test tests/goal-proxy.test.mjs` in `apps/web`: 4 passed.
+- The Docker tests exercised actual isolated benign containers and scoped cleanup; provider/DNS/TLS and identity-provider tests are controlled fixtures, not live third-party acceptance. No production migration, external write, mission execution or PR delivery was performed in this checkpoint.
+
+### Outstanding coverage
+
+The 69 backlog stories include 2 recorded as implemented for V0, 33 recorded as partial, and 34 without a verified implementation boundary in the table above. These are coverage statuses, not a percentage of engineering effort or completed acceptance. Partial rows retain their stated gaps. The following stories also require further implementation and/or evidence:
+
+| Workstream | Additional open stories |
+|---|---|
+| G | G-05, G-06 |
+| I | I-08–I-12 |
+| O | O-05, O-07, O-08 |
+| D | D-02, D-03, D-05–D-07 |
+| M | M-03, M-06, M-08, M-11, M-12 (conditional on justification) |
+| V | V-05–V-07 |
+| E | E-01–E-06 |
+| S | S-02, S-07–S-10 |
+
+The critical execution path still requires a real bounded LLM tool loop, durable authority/approval resolution, brokered credentials, gateway enforcement at every actual tool, resource scheduling and recovery, repository patch/PR delivery, independent production verifier, and outcome observation. Keep write execution disabled until the security prerequisites are demonstrated. Live OIDC/browser login, real provider compatibility, V0 blind human evaluation, production deployment and the full architecture-wide acceptance/observability audit are not established by the local regression results. No acceptance criterion has been waived; this checkpoint is not a 100% completion claim.
+
 ## Workstream G — Goals / Organization
 
 - `G-01 [P0]` Typed Goal contract, validate owner, scope, SLI và budget; test missing owner/metric.
