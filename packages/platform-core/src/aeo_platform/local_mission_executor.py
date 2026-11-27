@@ -6,7 +6,7 @@ This is an at-most-once bounded local execution, not process-loss recovery.
 """
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from uuid import UUID, uuid5
 
@@ -119,16 +119,22 @@ class LocalMissionExecutor:
     public_tests: tuple[PublicTest, ...] = ()
     outcome_observer: OutcomeObserver | None = field(default=None, repr=False)
     heartbeat_seconds: int = 2
+    tool_runner_actor: Principal = field(kw_only=True)
 
     def __post_init__(self):
-        identities = (self.coordinator, self.verifier_actor, self.runner_actor)
+        identities = (
+            self.coordinator,
+            self.verifier_actor,
+            self.runner_actor,
+            self.tool_runner_actor,
+        )
         if (
             any(
                 actor.type is not PrincipalType.SERVICE_WORKER
                 or actor.tenant_id != self.coordinator.tenant_id
                 for actor in identities
             )
-            or len({actor.id for actor in identities}) != 3
+            or len({actor.id for actor in identities}) != 4
             or self.starter.sessions is not self.custody.sessions
             or not isinstance(self.starter.authority.policy.providers, PostgresProviderRegistry)
             or not self.allowed_profile_digests
@@ -158,6 +164,7 @@ class LocalMissionExecutor:
                 self.coordinator.id,
                 self.verifier_actor.id,
                 self.runner_actor.id,
+                self.tool_runner_actor.id,
             }:
                 raise LocalExecutionDenied("independent_identity_required")
             for criterion in mission.spec.acceptance:
@@ -234,12 +241,25 @@ class LocalMissionExecutor:
         authority = self.starter.authority
         access = await authority.check(binding)
         ledger = PostgresRuntimeLedger(self.starter.sessions, authority)
+        public_tests = tuple(
+            replace(
+                test,
+                executor=self.starter.custodied_sandbox(
+                    test.executor,
+                    binding=binding,
+                    executor=self.tool_runner_actor,
+                    coordinator=self.coordinator,
+                    phase=MissionState.EXECUTING,
+                ),
+            )
+            for test in self.public_tests
+        )
         runtime = NativeRuntime(
             authority=authority,
             broker=TenantProviderBroker(authority, self.secrets, self.dns),
             ledger=ledger,
             tools=RuntimeToolGateway(
-                RuntimeToolRegistry(workspace_tools(workspace, public_tests=self.public_tests)),
+                RuntimeToolRegistry(workspace_tools(workspace, public_tests=public_tests)),
                 PostgresToolAuthorizationFactory(
                     self.starter.sessions, require_resource_lease=True
                 ),
@@ -276,7 +296,13 @@ class LocalMissionExecutor:
             snapshots = await self.custody._load_in_transaction(session, self.coordinator, binding)
         runner = DockerProtectedRunner(
             identity=self.runner_actor,
-            executor=self.starter.sandbox,
+            executor=self.starter.custodied_sandbox(
+                self.starter.sandbox,
+                binding=binding,
+                executor=self.runner_actor,
+                coordinator=self.coordinator,
+                phase=MissionState.VERIFYING,
+            ),
             tenant_id=binding.tenant_id,
             asset_id=binding.asset_id,
             mission_id=binding.mission_id,

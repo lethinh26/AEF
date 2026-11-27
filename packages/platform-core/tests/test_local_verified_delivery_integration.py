@@ -152,6 +152,7 @@ async def test_verified_executor_to_native_git_and_pr_intent(
     cli_executor,  # noqa: F811
     durable_store,  # noqa: F811
     cleanup_delivery,
+    tmp_path,
 ):
     root, git, commit, source = local_repository
     auth = portfolio.authority
@@ -237,6 +238,8 @@ async def test_verified_executor_to_native_git_and_pr_intent(
         owner=auth.owner,
         timeout_seconds=25,
     )
+    journal = tmp_path / "sandbox-journal"
+    journal.mkdir(mode=0o700)
     starter = LocalMissionStarter(
         sessions,
         LocalRepositoryRegistry((LocalRepository(binding.tenant_id, binding.asset_id, source),)),
@@ -246,6 +249,7 @@ async def test_verified_executor_to_native_git_and_pr_intent(
             sessions,
             LiveRuntimePolicySource(load_runtime_snapshot, registry, require_resource_lease=True),
         ),
+        sandbox_journal_root=journal,
     )
     patch = response(
         name="apply_patch",
@@ -273,6 +277,11 @@ async def test_verified_executor_to_native_git_and_pr_intent(
         FakeDNS(),
         FakeTransport([patch, response(candidate="Candidate prepared")]),
         heartbeat_seconds=1,
+        tool_runner_actor=Principal(
+            id=uuid4(),
+            tenant_id=auth.tenant,
+            type=PrincipalType.SERVICE_WORKER,
+        ),
     )
     result = await executor.run_allocated(lease_id)
     assert result.state is MissionState.READY_TO_DELIVER

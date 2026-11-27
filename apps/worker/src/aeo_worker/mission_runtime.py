@@ -17,6 +17,7 @@ from aeo_contracts.providers import ProviderName
 from aeo_contracts.runtime import MAX_REQUEST_BYTES
 from aeo_contracts.verification import (
     MAX_ORACLE_BYTES,
+    CommandRef,
     OwnerAuthority,
     RunnerProfile,
     TestApproval,
@@ -25,7 +26,7 @@ from aeo_contracts.verification import (
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
-from aeo_platform.docker_case_verifier import CLIOracle, DockerCLIExecutor
+from aeo_platform.docker_case_verifier import CLIAssertion, CLIOracle, DockerCLIExecutor
 from aeo_platform.git_workspace import GitSnapshotLoader
 from aeo_platform.local_mission_executor import LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
@@ -43,8 +44,9 @@ from aeo_platform.provider_secrets import (
 )
 from aeo_platform.provider_transport import PinnedHTTPSTransport, SystemDNSResolver
 from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
+from aeo_platform.sandbox_custody import validate_journal_root
 from aeo_platform.verification import ProtectedTestRegistry, RegisteredTest
-from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry
+from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry, PublicTest
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 logger = structlog.get_logger(__name__)
@@ -60,6 +62,13 @@ class OracleMount(FrozenContract):
     mount_name: MountName = Field(repr=False)
 
 
+class PublicCase(FrozenContract):
+    """Optional installed smoke case, never an acceptance oracle or model command."""
+
+    command_ref: CommandRef
+    case: CLIAssertion = Field(repr=False)
+
+
 class MissionWorkerManifest(FrozenContract):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     tenant_id: UUID
@@ -67,6 +76,7 @@ class MissionWorkerManifest(FrozenContract):
     coordinator_id: UUID
     verifier_id: UUID
     runner_id: UUID
+    tool_runner_id: UUID
     outcome_observer_id: UUID | None = None
     provider_id: ProviderName
     provider_manifest_name: MountName = Field(repr=False)
@@ -74,19 +84,21 @@ class MissionWorkerManifest(FrozenContract):
     git_executable: Path = Field(repr=False)
     object_repository: Path = Field(repr=False)
     docker_executable: Path = Field(repr=False)
+    sandbox_journal_root: Path = Field(repr=False)
     docker_daemon: Annotated[str, StringConstraints(min_length=1, max_length=160)]
     image_id: Digest
     entrypoint: Annotated[str, StringConstraints(min_length=1, max_length=180)]
     case_timeout_seconds: Annotated[int, Field(strict=True, ge=1, le=30)] = 10
     owner_authority: OwnerAuthority
     oracles: tuple[OracleMount, ...] = Field(min_length=1, max_length=16, repr=False)
+    public_cases: tuple[PublicCase, ...] = Field(default=(), max_length=8, repr=False)
     auto_schedule: bool = Field(default=False, strict=True)
     poll_seconds: Annotated[int, Field(strict=True, ge=1, le=30)] = 2
     schedule_seconds: Annotated[int, Field(strict=True, ge=10, le=300)] = 30
 
     @model_validator(mode="after")
     def validate_scope(self):
-        actors = [self.coordinator_id, self.verifier_id, self.runner_id]
+        actors = [self.coordinator_id, self.verifier_id, self.runner_id, self.tool_runner_id]
         if self.outcome_observer_id is not None:
             actors.append(self.outcome_observer_id)
         owner = self.owner_authority
@@ -99,9 +111,17 @@ class MissionWorkerManifest(FrozenContract):
             or len(set(names)) != len(names)
             or len(set(self.allowed_profile_digests)) != len(self.allowed_profile_digests)
             or len({item.registration.command_ref for item in self.oracles}) != len(self.oracles)
+            or len({item.command_ref for item in self.public_cases}) != len(self.public_cases)
+            or {item.command_ref for item in self.public_cases}
+            & {item.registration.command_ref for item in self.oracles}
             or any(
                 not path.is_absolute()
-                for path in (self.git_executable, self.object_repository, self.docker_executable)
+                for path in (
+                    self.git_executable,
+                    self.object_repository,
+                    self.docker_executable,
+                    self.sandbox_journal_root,
+                )
             )
             or any(
                 (item.registration.tenant_id, item.registration.asset_id)
@@ -177,6 +197,15 @@ def compose_installed_worker(
     """Internal composition from already protected installation documents."""
     try:
         manifest = MissionWorkerManifest.model_validate(manifest.model_dump(mode="python"))
+        journal_root = validate_journal_root(manifest.sandbox_journal_root)
+        # No custody metadata in a source mirror or protected credential/oracle
+        # mount, and do not treat their parent as the private journal.
+        for protected_root in (root, manifest.object_repository):
+            protected_root = protected_root.resolve(strict=True)
+            if journal_root.is_relative_to(protected_root) or protected_root.is_relative_to(
+                journal_root
+            ):
+                raise MissionInstallationError("sandbox_journal_path_overlap")
         provider_manifest = ProviderMountManifest.model_validate(
             provider_manifest.model_dump(mode="python")
         )
@@ -204,6 +233,7 @@ def compose_installed_worker(
             image_id=manifest.image_id,
             entrypoint=manifest.entrypoint,
             timeout_seconds=manifest.case_timeout_seconds,
+            require_custody=True,
         )
         tests = []
         if set(oracle_bytes) != {item.mount_name for item in manifest.oracles}:
@@ -240,7 +270,14 @@ def compose_installed_worker(
                 require_resource_lease=True,
             ),
         )
-        starter = LocalMissionStarter(sessions, repositories, sandbox, registry, authority)
+        starter = LocalMissionStarter(
+            sessions,
+            repositories,
+            sandbox,
+            registry,
+            authority,
+            sandbox_journal_root=journal_root,
+        )
 
         def principal(identity):
             return Principal(
@@ -262,7 +299,19 @@ def compose_installed_worker(
             MountedProviderSecrets(scoped, root),
             SystemDNSResolver(),
             PinnedHTTPSTransport(max_request_bytes=MAX_REQUEST_BYTES),
+            public_tests=tuple(
+                PublicTest(
+                    item.command_ref,
+                    sandbox,
+                    item.case,
+                    manifest.tenant_id,
+                    manifest.asset_id,
+                    manifest.owner_authority.authority_epoch,
+                )
+                for item in manifest.public_cases
+            ),
             outcome_observer=observer,
+            tool_runner_actor=principal(manifest.tool_runner_id),
         )
         return InstalledMissionWorker(manifest, MissionDispatcher(executor), observer)
     except Exception:

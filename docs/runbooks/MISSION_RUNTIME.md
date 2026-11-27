@@ -12,7 +12,8 @@ into an untrusted agent environment.
 
 `aeo_worker.mission_runtime.MissionWorkerManifest` is the exact schema.
 The manifest binds one tenant and repository asset, separate coordinator,
-verifier and runner service identities, one provider ID and an explicit
+tool runner (`tool_runner_id`), verifier and protected runner service
+identities, one provider ID and an explicit
 allowlist of profile digests. The coordinator must be provisioned in the
 tenant's current `SchedulerConfig.scheduler_workers`. Provider secret
 references are loaded through the existing protected provider manifest;
@@ -30,6 +31,17 @@ tenant/asset identities, duplicate identities, shared secret/oracle mounts,
 wrong runner profiles and changed case inventories. The test code and
 expected results are not sent to the model. Each installation has bounded
 scope: 1-4 required test criteria, R0/R1, PUBLIC/INTERNAL, single task.
+
+The manifest requires `sandbox_journal_root`: an existing absolute,
+private persistent local directory owned by the installed host service,
+not the Git mirror, credentials/oracle mount or their parent. On Windows
+the operator must provision equivalent private ACLs. No temporary or
+unbound execution fallback is used. The optional bounded `public_cases`
+list (each with `command_ref` and `case` containing `case_id`, `stdin`,
+`stdout`) registers public smoke cases; command references cannot alias
+the independent oracle registrations. Without these entries the public
+test tool is not exposed. Public execution remains subject to its exact
+tool authorization and budget.
 
 `auto_schedule` is false by default: this worker only consumes existing
 allocations for its installed asset. When explicitly enabled, the scheduler
@@ -56,6 +68,14 @@ ownership while the model, artifact custody and independent runner work.
 The model's completion text is ignored as an artifact or acceptance claim.
 Actual Git bytes, settled effects, protected verification and immutable S3
 reports are required for the READY_TO_DELIVER transition.
+Each actual Docker invocation uses a role-specific custody scope pinned
+to the allocated run, tenant, mission, lease and fence. Preparation uses
+the coordinator, public smoke tests use the tool runner, and protected
+verification uses the independent runner. All use the exact phase and
+existing action-specific liveness/budget check before create and start;
+the journal records durable intent and exact observed container identity,
+exit and removal. See `packages/platform-core/SANDBOX_CUSTODY_INTEGRATION.md`.
+This does not certify the worker stopped or release the resource lease.
 
 Failed requests are not blindly retried. A 429 records a BLOCKED mission,
 the observed ledger receipt and a review-not-before time ten minutes later;
@@ -86,3 +106,12 @@ janitor recovery, distributed workers, process-loss checkpoint resume,
 production Docker isolation, actual outcome causality or delivery. A
 single service process hosts the logical independent runner in this slice;
 deployment-grade independent authentication and isolation remain open.
+
+The subsequent custody wiring extends the existing opt-in executor test
+to cover an actual public test permit and separate prep/tool/protected
+runner journal chains. With the existing authorized disposable
+Git/PostgreSQL/S3/Docker fixture configured, all 34 custody, executor,
+workspace, local verified delivery and installation tests passed with no
+skips after correcting the Docker inspect Go-template expression. The
+worker-loss recovery cases still use controlled daemon state and do not
+establish production process termination or arbitrary-step resume.

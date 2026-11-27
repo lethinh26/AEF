@@ -72,7 +72,12 @@ class MissionDispatcher:
                 or binding.plan_version != candidate.plan_version
                 or binding.profile_digest not in worker.allowed_profile_digests
                 or binding.principal.id
-                in {self.actor.id, worker.verifier_actor.id, worker.runner_actor.id}
+                in {
+                    self.actor.id,
+                    worker.verifier_actor.id,
+                    worker.runner_actor.id,
+                    worker.tool_runner_actor.id,
+                }
                 or (
                     mission.spec.outcome_measurement is not None and worker.outcome_observer is None
                 )

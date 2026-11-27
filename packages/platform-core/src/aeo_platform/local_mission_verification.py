@@ -291,6 +291,17 @@ class LocalMissionVerifier:
         }:
             raise LocalVerificationDenied("independent_identity_required")
         sessions = self.custody.sessions
+        if any(
+            not runner.executor.custody_matches(
+                binding,
+                executor=runner.identity,
+                coordinator=coordinator,
+                phase=MissionState.VERIFYING,
+                sessions=sessions,
+            )
+            for runner in self.verifier.runners
+        ):
+            raise LocalVerificationDenied("bound_sandbox_custody_required")
         operation = uuid5(binding.run_id, "independent-verification")
         claim_id = uuid5(operation, "claim")
         started = False

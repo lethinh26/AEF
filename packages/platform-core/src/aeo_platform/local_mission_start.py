@@ -8,8 +8,9 @@ advancing the mission. No model input or repository code runs before EXECUTING.
 import asyncio
 import math
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
+from pathlib import Path
 from uuid import UUID, uuid4, uuid5
 
 from aeo_contracts.budgets import (
@@ -55,6 +56,7 @@ from aeo_platform.portfolio import (
 )
 from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
 from aeo_platform.runtime_ledger import _audit
+from aeo_platform.sandbox_custody import validate_journal_root
 from aeo_platform.verification import ProtectedTestRegistry
 from aeo_platform.workspace_tools import LocalRepositoryRegistry, MissionWorkspace
 
@@ -156,8 +158,19 @@ class LocalMissionStarter:
     tests: ProtectedTestRegistry
     authority: PostgresRuntimeAuthority
     preparation_seconds: int = field(default=45)
+    sandbox_journal_root: Path = field(kw_only=True, repr=False)
+    _journal_root_identity: tuple[int, int] = field(init=False, repr=False)
 
     def __post_init__(self):
+        root = validate_journal_root(self.sandbox_journal_root)
+        for repository in self.repositories.repositories:
+            source = repository.loader.object_repository.resolve(strict=True)
+            if root.is_relative_to(source) or source.is_relative_to(root):
+                raise StartDenied("sandbox_journal_repository_overlap")
+        info = root.stat()
+        object.__setattr__(self, "sandbox_journal_root", root)
+        object.__setattr__(self, "_journal_root_identity", (info.st_dev, info.st_ino))
+        object.__setattr__(self, "sandbox", replace(self.sandbox, require_custody=True))
         if (
             type(self.preparation_seconds) is not int
             or not 15 <= self.preparation_seconds <= 120
@@ -166,6 +179,20 @@ class LocalMissionStarter:
             or self.authority.sessions is not self.sessions
         ):
             raise ValueError("Strict live authority and bounded preparation required")
+
+    def custodied_sandbox(self, template, *, binding, executor, coordinator, phase):
+        root = validate_journal_root(self.sandbox_journal_root)
+        info = root.stat()
+        if (info.st_dev, info.st_ino) != self._journal_root_identity:
+            raise StartDenied("sandbox_journal_root_replaced")
+        return template.bind_custody(
+            root=root,
+            sessions=self.sessions,
+            binding=binding,
+            executor=executor,
+            coordinator=coordinator,
+            phase=phase,
+        )
 
     async def _plan(self, session, mission, binding, asset):
         if (
@@ -283,6 +310,15 @@ class LocalMissionStarter:
             or binding.resource_lease_fence is None
         ):
             raise StartDenied("coordinator_or_lease_missing")
+        # The template supports image attest/readiness only; every actual
+        # preparation invocation must use the allocated, private custody scope.
+        preparation_sandbox = self.custodied_sandbox(
+            self.sandbox,
+            binding=binding,
+            executor=coordinator,
+            coordinator=coordinator,
+            phase=MissionState.PLANNING,
+        )
         operation = uuid5(binding.run_id, "prepare")
         claim_id = uuid5(operation, "claim")
         began = time.monotonic()
@@ -402,8 +438,8 @@ class LocalMissionStarter:
                     baseline.base_commit,
                     {self.sandbox.entrypoint: b"printf 'aeo-sandbox-ready\\n'\n"},
                 )
-                await self.sandbox.attest()
-                status = await self.sandbox.run_case(
+                await preparation_sandbox.attest()
+                status = await preparation_sandbox.run_case(
                     health.artifact,
                     CLIAssertion(
                         case_id="infrastructure_health", stdin="", stdout="aeo-sandbox-ready\n"

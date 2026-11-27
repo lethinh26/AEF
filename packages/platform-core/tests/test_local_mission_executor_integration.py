@@ -15,6 +15,8 @@ from aeo_platform.authority import AuthorityError, database_clock, effective_epo
 from aeo_platform.authority_gateway import load_runtime_snapshot
 from aeo_platform.authority_models import AuthorityPermit
 from aeo_platform.budget_models import BudgetReservation
+from aeo_platform.docker_case_verifier import CLIAssertion
+from aeo_platform.git_workspace import GitSnapshot
 from aeo_platform.local_mission_executor import LocalExecutionDenied, LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.mission_dispatch import MissionDispatcher
@@ -37,7 +39,8 @@ from aeo_platform.provider_registry import (
 from aeo_platform.provider_transport import ProbeHTTPResponse
 from aeo_platform.runtime_authority import LiveRuntimePolicySource, PostgresRuntimeAuthority
 from aeo_platform.runtime_protocol import sha256_bytes
-from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry
+from aeo_platform.sandbox_custody import Phase, SandboxJournal
+from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry, PublicTest
 from runtime_test_fixtures import FakeDNS, FakeTransport, FakeVault, configuration, response
 from sqlalchemy import select
 from test_docker_case_verifier import cli_executor, make_verifier  # noqa: F401
@@ -81,6 +84,7 @@ async def test_supervised_native_mission_execution(
     durable_store,  # noqa: F811
     providers_cleanup,
     mode,
+    tmp_path,
 ):
     root, git, commit, loader = local_repository
     auth = portfolio.authority
@@ -157,6 +161,9 @@ async def test_supervised_native_mission_execution(
     oracle, _, _ = make_verifier(
         baseline, cli_executor, runtime_binding=binding, owner=auth.owner, timeout_seconds=25
     )
+    journal = tmp_path / "sandbox-journal"
+    journal.mkdir(mode=0o700)
+    tool_actor = Principal(id=uuid4(), tenant_id=auth.tenant, type=PrincipalType.SERVICE_WORKER)
     starter = LocalMissionStarter(
         sessions,
         LocalRepositoryRegistry((LocalRepository(binding.tenant_id, binding.asset_id, loader),)),
@@ -170,6 +177,7 @@ async def test_supervised_native_mission_execution(
                 require_resource_lease=True,
             ),
         ),
+        sandbox_journal_root=journal,
     )
     patch = response(
         name="apply_patch",
@@ -185,6 +193,23 @@ async def test_supervised_native_mission_execution(
         call_id="repair",
     )
     transport = FakeTransport([patch, response(candidate="Candidate prepared")])
+    if mode == "success":
+        fixed = GitSnapshot.from_files(commit, baseline.as_dict() | {"main.sh": FIXED_SCRIPT})
+        transport.replies = [
+            patch,
+            response(
+                name="run_tests",
+                call_id="public-smoke",
+                arguments=json.dumps(
+                    {
+                        "base_commit": commit,
+                        "workspace_digest": fixed.digest,
+                        "command_ref": "test:public",
+                    }
+                ),
+            ),
+            response(candidate="Candidate prepared"),
+        ]
     if mode == "429":
         transport.replies = [ProbeHTTPResponse(429, b"")]
     if mode == "revoked":
@@ -212,7 +237,18 @@ async def test_supervised_native_mission_execution(
         vault,
         FakeDNS(),
         transport,
+        public_tests=(
+            PublicTest(
+                "test:public",
+                cli_executor,
+                CLIAssertion(case_id="public", stdin="1\n", stdout="2\n"),
+                binding.tenant_id,
+                binding.asset_id,
+                binding.authority_epoch,
+            ),
+        ),
         heartbeat_seconds=1,
+        tool_runner_actor=tool_actor,
     )
     dispatcher = MissionDispatcher(executor)
     decision = await dispatcher.schedule()
@@ -265,13 +301,24 @@ async def test_supervised_native_mission_execution(
             and result.reason is RuntimeReason.CANDIDATE
         ), [(row.action, row.reason_code) for row in traces]
         assert result.lease_state is LeaseState.ACTIVE
-        assert len(transport.calls) == 2 and len(permits) == 1 and len(holds) == 5
+        assert len(transport.calls) == 3 and len(permits) == 2 and len(holds) == 7
         assert all(row.status == "settled" for row in holds)
-        assert current.checkpoint.checkpoint.consumed_steps == 6
+        assert current.checkpoint.checkpoint.consumed_steps == 8
         snapshots = await executor.custody.load(coordinator, binding)
         assert snapshots.candidate.as_dict()["main.sh"] == FIXED_SCRIPT
         assert current.verified_artifact_digest == snapshots.candidate.digest
         assert len(current.checkpoint.checkpoint.artifacts) == 3
+        for actor, expected in (
+            (coordinator, 1),
+            (tool_actor, 1),
+            (oracle.runners[0].identity, 4),
+        ):
+            records = SandboxJournal(journal, binding, actor)
+            assert len(records.operation_ids()) == expected
+            for operation in records.operation_ids():
+                record = records.load(operation)
+                assert record.intent.executor == actor and record.intent.binding == binding
+                assert [event.phase for event in record.events] == list(Phase)
         assert "held_out_one" not in repr(transport.calls) and "held_out_two" not in repr(
             transport.calls
         )

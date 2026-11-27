@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -134,6 +135,7 @@ async def test_real_workspace_gateway_and_protected_verifier(
     fail_prepare,
     fail_verify,
     durable_store,
+    tmp_path,
 ):
     root, git, commit, loader = local_repository
     auth = portfolio.authority
@@ -161,9 +163,7 @@ async def test_real_workspace_gateway_and_protected_verifier(
     portfolio.candidates[auth.proposed.id] = (auth.ledger, auth.proposed)
     await portfolio.approve_all()
     coordinator = Principal(id=uuid4(), tenant_id=auth.tenant, type=PrincipalType.SERVICE_WORKER)
-    await portfolio.configure(
-        config(scheduler_workers=(coordinator.id,), lease_seconds=120) if durable else None
-    )
+    await portfolio.configure(config(scheduler_workers=(coordinator.id,), lease_seconds=120))
     tick = await portfolio.tick()
     resource_lease = await portfolio.lease(tick.decision.outcomes[0].lease_id)
     mission = await auth.ledger.current()
@@ -209,10 +209,25 @@ async def test_real_workspace_gateway_and_protected_verifier(
         owner=auth.owner,
         timeout_seconds=25 if durable else 90,
     )
+    journal = tmp_path / "sandbox-journal"
+    journal.mkdir(mode=0o700)
+    tool_actor = Principal(id=uuid4(), tenant_id=auth.tenant, type=PrincipalType.SERVICE_WORKER)
     if durable:
-        starter = LocalMissionStarter(sessions, registry, cli_executor, verifier.registry, live)
+        starter = LocalMissionStarter(
+            sessions,
+            registry,
+            cli_executor,
+            verifier.registry,
+            live,
+            sandbox_journal_root=journal,
+        )
         missing = LocalMissionStarter(
-            sessions, registry, cli_executor, ProtectedTestRegistry((), ()), live
+            sessions,
+            registry,
+            cli_executor,
+            ProtectedTestRegistry((), ()),
+            live,
+            sandbox_journal_root=journal,
         )
         with pytest.raises(StartDenied, match="required_oracle_unavailable"):
             await missing.start(coordinator, binding)
@@ -255,7 +270,14 @@ async def test_real_workspace_gateway_and_protected_verifier(
                 public_tests=(
                     PublicTest(
                         "test:public",
-                        cli_executor,
+                        cli_executor.bind_custody(
+                            root=journal,
+                            sessions=sessions,
+                            binding=binding,
+                            executor=tool_actor,
+                            coordinator=coordinator,
+                            phase=MissionState.EXECUTING,
+                        ),
                         CLIAssertion(case_id="public", stdin="1\n", stdout="2\n"),
                         binding.tenant_id,
                         binding.asset_id,
@@ -351,6 +373,23 @@ async def test_real_workspace_gateway_and_protected_verifier(
         s3.put_object(Bucket=store.bucket, Key=metadata.storage_key, Body=candidate)
         assert (await custody.load(coordinator, binding)).candidate.artifact == candidate
     if durable:
+        runner = verifier.runners[0]
+        verifier = replace(
+            verifier,
+            runners=(
+                replace(
+                    runner,
+                    executor=cli_executor.bind_custody(
+                        root=journal,
+                        sessions=sessions,
+                        binding=binding,
+                        executor=runner.identity,
+                        coordinator=coordinator,
+                        phase=MissionState.VERIFYING,
+                    ),
+                ),
+            ),
+        )
         independent = LocalMissionVerifier(custody, verifier, verifier.identity)
         verified = await independent.verify(coordinator, binding)
         assert verified.state is (

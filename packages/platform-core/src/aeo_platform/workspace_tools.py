@@ -29,6 +29,7 @@ from aeo_contracts.governance import (
     contract_digest,
     digest_tool_arguments,
 )
+from aeo_contracts.missions import MissionState
 from aeo_contracts.runtime import RuntimeBinding, RuntimeReason, RuntimeToolOutput
 from aeo_contracts.verification import TestStatus
 from pydantic import Field, StringConstraints, model_validator
@@ -422,6 +423,12 @@ class WorkspaceTool:
                 or public_test.asset_id != binding.asset_id
                 or public_test.authority_epoch != binding.authority_epoch
                 or public_test.executor.entrypoint not in files
+                or (
+                    binding.resource_lease_id is not None
+                    and not public_test.executor.custody_matches(
+                        binding, phase=MissionState.EXECUTING
+                    )
+                )
             ):
                 raise WorkspaceDenied("unregistered_test")
             paths = validate_changes(workspace.baseline, current, protected, maximum)
@@ -583,6 +590,10 @@ def workspace_tools(
             or test.asset_id != binding.asset_id
             or test.authority_epoch != binding.authority_epoch
             or not isinstance(test.executor, DockerCLIExecutor)
+            or (
+                binding.resource_lease_id is not None
+                and not test.executor.custody_matches(binding, phase=MissionState.EXECUTING)
+            )
         ):
             raise WorkspaceDenied("invalid_public_test_registry")
     definitions = [

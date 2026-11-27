@@ -9,7 +9,7 @@ import asyncio
 import io
 import tarfile
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -125,6 +125,7 @@ class DockerCLIExecutor:
     image_id: str
     entrypoint: str
     timeout_seconds: int
+    require_custody: bool = False
 
     @classmethod
     def create(
@@ -135,6 +136,7 @@ class DockerCLIExecutor:
         image_id: str,
         entrypoint: str,
         timeout_seconds: int = 10,
+        require_custody: bool = False,
     ):
         profile = cli_sandbox_profile(image_id, entrypoint, timeout_seconds=timeout_seconds)
         return cls(
@@ -142,6 +144,7 @@ class DockerCLIExecutor:
             image_id,
             entrypoint,
             timeout_seconds,
+            require_custody,
         )
 
     @property
@@ -164,6 +167,58 @@ class DockerCLIExecutor:
             or self.sandbox._profiles.get(_PROFILE) != expected
         ):
             raise SandboxError("case_profile_mismatch")
+
+    def bind_custody(self, *, root, sessions, binding, executor, coordinator, phase):
+        """Bind the immutable profile to one allocated execution role.
+
+        A profile template is never mutated or reused as a mission runner.
+        Import lazily because workspace custody itself imports this module.
+        """
+        from aeo_platform.sandbox_custody import (
+            CustodiedDockerSandbox,
+            PostgresSandboxAdmission,
+            SandboxJournal,
+        )
+
+        self._profile_current()
+        if isinstance(self.sandbox, CustodiedDockerSandbox):
+            raise SandboxError("case_custody_already_bound")
+        admission = PostgresSandboxAdmission(sessions, binding, executor, coordinator, phase)
+        journal = SandboxJournal(root, binding, executor)
+        return replace(
+            self,
+            require_custody=True,
+            sandbox=CustodiedDockerSandbox(
+                Path(self.sandbox._docker),
+                self.sandbox._daemon,
+                self.sandbox._profiles,
+                journal=journal,
+                admission=admission,
+            ),
+        )
+
+    def custody_matches(
+        self, binding, *, executor=None, coordinator=None, phase=None, sessions=None
+    ):
+        """Require the bound installed admission, not a synthetic boolean."""
+        from aeo_platform.sandbox_custody import (
+            CustodiedDockerSandbox,
+            PostgresSandboxAdmission,
+        )
+
+        sandbox = self.sandbox
+        if not isinstance(sandbox, CustodiedDockerSandbox):
+            return False
+        journal, admission = sandbox._journal, sandbox._admission
+        return (
+            isinstance(admission, PostgresSandboxAdmission)
+            and journal.binding == admission.binding == binding
+            and journal.executor == admission.executor
+            and (executor is None or journal.executor == executor)
+            and (coordinator is None or admission.coordinator == coordinator)
+            and (phase is None or admission.phase == phase)
+            and (sessions is None or admission.sessions is sessions)
+        )
 
     async def attest(self):
         """Check pinned local image before authorization; runner repeats at execution."""
@@ -189,9 +244,19 @@ class DockerCLIExecutor:
             return TestStatus.ERROR
         if current is not None and not await current():
             raise SandboxError("case_authority_revoked")
-        task = asyncio.create_task(
-            self.sandbox.run(_PROFILE, _bundle(snapshot, case.stdin.encode("utf-8")))
-        )
+        from aeo_platform.sandbox_custody import CustodiedDockerSandbox
+
+        payload = _bundle(snapshot, case.stdin.encode("utf-8"))
+        if isinstance(self.sandbox, CustodiedDockerSandbox):
+            if current is None:
+                raise SandboxError("case_action_authority_missing")
+            task = asyncio.create_task(self.sandbox.run(_PROFILE, payload, current=current))
+        else:
+            if self.require_custody:
+                raise SandboxError("case_bound_custody_required")
+            # Explicit standalone low-level sandbox fixture; installed mission
+            # composition binds all three roles before any execution.
+            task = asyncio.create_task(self.sandbox.run(_PROFILE, payload))
         try:
             while not task.done():
                 await asyncio.wait((task,), timeout=0.5)
@@ -214,6 +279,10 @@ class DockerCLIExecutor:
             if not task.done():
                 task.cancel()
             observed = (await asyncio.gather(task, return_exceptions=True))[0]
+            if isinstance(observed, SandboxError):
+                # The installed sandbox emits bounded reason codes, not raw
+                # daemon responses. Preserve the specific custody failure.
+                raise observed from None
             if isinstance(observed, Exception):
                 raise SandboxError("case_execution_unconfirmed") from None
 
