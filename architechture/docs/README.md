@@ -11,6 +11,7 @@
 - **2–3 giờ:** đọc các hồ sơ 02–08 theo thứ tự.
 - **Xây V0:** `10_Implementation/02_MVP_Architecture.md`, `10_Implementation/03_Roadmap_and_Team.md`, `10_Implementation/04_Acceptance_Test_Matrix.md`, `examples/`.
 - **Phản biện thiết kế:** `01_Foundation/03_Open_Questions_ADRs.md`, `08_Governance/03_Threat_Model.md`, `11_Appendices/02_Failure_Atlas.md`.
+- **Đối chiếu triển khai hiện tại:** [Engineering backlog](10_Implementation/06_Engineering_Backlog.md), [Acceptance matrix — evidence](10_Implementation/04_Acceptance_Test_Matrix.md#6-implementation-evidence--2026-11-27) và [Implementation evidence and gaps](10_Implementation/07_Implementation_Evidence_and_Gaps.md). Đây là bằng chứng kiểm thử theo phạm vi, không thay thế yêu cầu kiến trúc hoặc xác nhận production GO.
 
 ## Bản đồ tài liệu
 
