@@ -16,10 +16,11 @@
 | `I-06` | Partial | Five direct repository metadata predicates with observation provenance; richer bitemporal verification/conflict model remains open |
 | `I-07` | Partial | Authenticated tenant and active asset ACL filters on observer reads and derived evidence, including aggregate counts. Full temporal world snapshot/index and data-class permissions remain open |
 | `O-01` | Implemented for V0 | Deterministic repeated-CI-failure candidate with linked observations and human triage |
-| `D-04` | Partial | Unique per-claim worker lease owner, 30-second heartbeat, five-minute lease, handler cancellation and transaction-level lease fencing; broader mission/resource reservations remain open |
+| `D-04` | Partial | Worker lease recovery and durable tenant/goal/mission budget reservations, one-use claim, expiry/recovery and settlement under PostgreSQL locking. Mission resource lease and scheduler integration remain open |
 | `D-01`, `M-04` | Partial | Typed eligibility/action policy and fail-closed gateway/permit protocol; persistent authorization adapter and actual connector PEPs remain open |
 | `S-01` | Partial | RFC 7662 access-token validation, issuer/subject binding, tenant membership, read ACLs and revocation checks; shared-deployment SSO provisioning and live provider/browser acceptance remain open |
 | `S-03`, `S-06` | Partial | Scoped control and revocation policy, action/approval digest binding and one-use permit contracts; durable atomic control, approval and audit integration remains open |
+| `S-05` | Partial | Hard-cap reservation ledger for micro-USD, requests, steps and seconds; concurrency, replay, expiry and overrun tested on PostgreSQL. Real provider/runtime enforcement, trusted provisioning and overrun response integration remain open |
 
 The status above describes the deployed scope, not completion of the broader story wording below.
 
