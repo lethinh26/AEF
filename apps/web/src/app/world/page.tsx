@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readObserver } from "@/lib/observer-read";
 
 export const dynamic = "force-dynamic";
 
@@ -54,27 +55,11 @@ type Claim = {
 };
 
 async function loadWorld(): Promise<{ assets: Asset[]; claims: Claim[] } | null> {
-  const apiBaseUrl = process.env.AEO_API_INTERNAL_URL ?? "http://127.0.0.1:8100";
-  try {
-    const [assetsResponse, claimsResponse] = await Promise.all([
-      fetch(new URL("/v1/world/assets?limit=100", apiBaseUrl), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(4_000),
-      }),
-      fetch(new URL("/v1/world/claims?limit=100", apiBaseUrl), {
-        cache: "no-store",
-        signal: AbortSignal.timeout(4_000),
-      }),
-    ]);
-    if (!assetsResponse.ok || !claimsResponse.ok) return null;
-    const [assetsBody, claimsBody] = await Promise.all([
-      assetsResponse.json(),
-      claimsResponse.json(),
-    ]);
-    return { assets: assetsBody.assets as Asset[], claims: claimsBody.claims as Claim[] };
-  } catch {
-    return null;
-  }
+  const [assetsBody, claimsBody] = await Promise.all([
+    readObserver<{ assets: Asset[] }>("/v1/world/assets?limit=100"),
+    readObserver<{ claims: Claim[] }>("/v1/world/claims?limit=100"),
+  ]);
+  return assetsBody && claimsBody ? { assets: assetsBody.assets, claims: claimsBody.claims } : null;
 }
 
 function formatDate(value: string | null | undefined): string {
@@ -110,18 +95,18 @@ export default async function WorldPage() {
       {!world ? (
         <section className="data-empty-state">
           <h2>World model unavailable</h2>
-          <p>Start the local API and database, then reload this page.</p>
+          <p>Check your authenticated session and service availability, then reload this page.</p>
         </section>
       ) : (
         <>
           <section className="source-overview-row">
             <div className="source-overview-card">
-              <span className="data-label">REGISTERED ASSETS</span>
+              <span className="data-label">VISIBLE ASSETS (PAGE)</span>
               <strong>{world.assets.length}</strong>
               <small>Repository inventory in this workspace</small>
             </div>
             <div className="source-overview-card">
-              <span className="data-label">ACTIVE CLAIMS</span>
+              <span className="data-label">ACTIVE CLAIMS (PAGE)</span>
               <strong>{claims.length}</strong>
               <small>Current source-backed repository facts</small>
             </div>

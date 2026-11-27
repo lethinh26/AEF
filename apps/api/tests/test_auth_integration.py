@@ -188,12 +188,27 @@ async def test_authenticated_tenant_and_asset_acl_precede_read_and_aggregate(mon
             opportunities = await client.get("/v1/opportunities", headers=headers)
             assert opportunities.status_code == 200, opportunities.text
             assert [o["id"] for o in opportunities.json()["opportunities"]] == [str(visible_op)]
+            assert opportunities.json()["local_observer"] is False
+            sources = await client.get("/v1/sources", headers=headers)
+            assert sources.status_code == 200
+            assert sources.json()["local_observer"] is False
+            assert sources.json()["sync_available"] is False
             overview = await client.get("/v1/overview", headers=headers)
             assert overview.json()["observations"] == 1
             assert overview.json()["opportunities_pending"] == 1
             assert (await client.get("/v1/goals", headers=headers)).json()["goals"] == []
             assert (
                 await client.post("/v1/sources/github/sync", headers=headers)
+            ).status_code == 403
+            assert (
+                await client.post("/v1/opportunities/recompute", headers=headers)
+            ).status_code == 403
+            assert (
+                await client.post(
+                    f"/v1/opportunities/{visible_op}/triage",
+                    headers=headers,
+                    json={"action": "accept", "reason": "fixture review"},
+                )
             ).status_code == 403
             async with factory.begin() as session:
                 await session.execute(

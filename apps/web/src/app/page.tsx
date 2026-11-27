@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readObserver } from "@/lib/observer-read";
 
 type Overview = {
   sources_configured: number;
@@ -25,46 +26,39 @@ function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
 }
 
 async function loadOverview(): Promise<Overview | null> {
-  const apiBaseUrl = process.env.AEO_API_INTERNAL_URL ?? "http://127.0.0.1:8100";
-  try {
-    const response = await fetch(new URL("/v1/overview", apiBaseUrl), { cache: "no-store", signal: AbortSignal.timeout(3_000) });
-    if (!response.ok) return null;
-    return (await response.json()) as Overview;
-  } catch {
-    return null;
-  }
+  return readObserver<Overview>("/v1/overview");
 }
 
 export default async function HomePage() {
   const overview = await loadOverview();
-  const sourceCount = overview?.sources_configured ?? 0;
-  const syncedCount = overview?.sources_synced ?? 0;
-  const observationCount = overview?.observations ?? 0;
-  const opportunityCount = overview?.opportunities_pending ?? 0;
-  const primarySourceName = overview?.primary_source_name ?? "No source configured";
-  const primarySourceState = overview?.primary_source_status === "active" && overview.primary_source_sync_status === "idle"
-    ? "SYNCED"
-    : (overview?.primary_source_sync_status ?? "WAITING").toUpperCase();
+  const sourceCount = overview?.sources_configured ?? "—";
+  const syncedCount = overview?.sources_synced ?? "—";
+  const observationCount = overview?.observations ?? "—";
+  const opportunityCount = overview?.opportunities_pending ?? "—";
+  const primarySourceName = overview ? overview.primary_source_name ?? "No visible source" : "Source unavailable";
+  const primarySourceState = overview
+    ? (overview.primary_source_status !== "active" ? overview.primary_source_status ?? "UNKNOWN" : overview.primary_source_sync_status ?? "UNKNOWN").toUpperCase()
+    : "UNAVAILABLE";
 
   return (
     <main className="overview-page">
       <section className="overview-hero">
         <div className="hero-copy">
-          <div className="eyebrow"><span className="eyebrow-dot" /> AEO / LIVE CONTROL PLANE</div>
+          <div className="eyebrow"><span className="eyebrow-dot" /> AEO / OBSERVER CONTROL PLANE</div>
           <h1>Engineering clarity,<br /><em>at orbit.</em></h1>
           <p>See what is happening across your engineering world, find the signals worth attention and keep every decision grounded in evidence.</p>
           <div className="hero-actions"><Link className="button button-primary" href="/sources">Open sources <Icon name="arrow" size={15} /></Link><Link className="button button-ghost" href="/opportunities">View opportunities <Icon name="arrow" size={15} /></Link></div>
-          <div className="hero-caption"><span className="caption-line" /> Read-only observation is active <span className="caption-muted">·</span> No write access granted</div>
+          <div className="hero-caption"><span className="caption-line" /> {overview ? "Authorized observation snapshot" : "Observation snapshot unavailable"} <span className="caption-muted">·</span> This view grants no write access</div>
         </div>
         <div className="hero-orbit" aria-hidden="true"><span className="hero-grid" /><span className="orbit-ring orbit-ring-one" /><span className="orbit-ring orbit-ring-two" /><span className="orbit-ring orbit-ring-three" /><span className="orbit-planet" /><span className="orbit-glow" /><i className="orbit-star orbit-star-one">✦</i><i className="orbit-star orbit-star-two">✧</i><i className="orbit-satellite" /></div>
-        <div className="hero-status"><span className="status-pulse" /> SHADOW MODE <small>READ ONLY</small></div>
+        <div className="hero-status">{overview ? "OBSERVER" : "UNAVAILABLE"} <small>READ ONLY</small></div>
       </section>
 
       <section className="metric-grid" aria-label="Workspace metrics">
-        <article className="metric-card metric-card-accent"><div className="metric-label"><span>CONNECTED SOURCES</span><Icon name="network" size={16} /></div><strong>{sourceCount}</strong><p>{syncedCount} synced <span>·</span> {overview?.sources_waiting_for_credential ?? 0} waiting for access</p></article>
+        <article className="metric-card metric-card-accent"><div className="metric-label"><span>CONNECTED SOURCES</span><Icon name="network" size={16} /></div><strong>{sourceCount}</strong><p>{syncedCount} ever polled successfully</p></article>
         <article className="metric-card"><div className="metric-label"><span>OBSERVATIONS</span><Icon name="grid" size={16} /></div><strong>{observationCount}</strong><p>Evidence records in the world model</p></article>
         <article className="metric-card"><div className="metric-label"><span>OPEN OPPORTUNITIES</span><Icon name="sparkles" size={16} /></div><strong>{opportunityCount}</strong><p>Human-triage candidates waiting</p></article>
-        <article className="metric-card metric-card-status"><div className="metric-label"><span>OPERATING MODE</span><Icon name="shield" size={16} /></div><strong>R0</strong><p><span className="green-dot" /> Investigation only · guarded</p></article>
+        <article className="metric-card metric-card-status"><div className="metric-label"><span>THIS VIEW</span><Icon name="shield" size={16} /></div><strong>R0</strong><p>Observation only · no execution grant</p></article>
       </section>
 
       <section className="dashboard-grid">
@@ -72,8 +66,8 @@ export default async function HomePage() {
           <div className="panel-heading"><div><span className="section-kicker">WORLD MODEL / SIGNALS</span><h2>What AEO sees now</h2></div><Link className="panel-link" href="/evidence">Open evidence <Icon name="arrow" size={14} /></Link></div>
           <div className="signal-list">
             <div className="signal-row"><span className="signal-icon signal-icon-purple"><Icon name="network" size={16} /></span><div><strong>{primarySourceName}</strong><small>GitHub repository · configured source</small></div><span className="signal-state"><i /> {primarySourceState}</span></div>
-            <div className="signal-row"><span className="signal-icon signal-icon-blue"><Icon name="grid" size={16} /></span><div><strong>{observationCount || "—"} observations indexed</strong><small>Commits, pull requests, issues and workflow runs</small></div><span className="signal-state"><i /> LIVE</span></div>
-            <div className="signal-row"><span className="signal-icon signal-icon-amber"><Icon name="sparkles" size={16} /></span><div><strong>{opportunityCount || "No"} opportunity{opportunityCount === 1 ? "" : "ies"} pending</strong><small>Repeated CI failure signal · evidence attached</small></div><span className="signal-state signal-state-warm"><i /> REVIEW</span></div>
+            <div className="signal-row"><span className="signal-icon signal-icon-blue"><Icon name="grid" size={16} /></span><div><strong>{observationCount} observations indexed</strong><small>Commits, pull requests, issues and workflow runs</small></div><span className="signal-state">{overview ? "SNAPSHOT" : "UNAVAILABLE"}</span></div>
+            <div className="signal-row"><span className="signal-icon signal-icon-amber"><Icon name="sparkles" size={16} /></span><div><strong>{opportunityCount} {opportunityCount === 1 ? "opportunity" : "opportunities"} pending</strong><small>Repeated CI failure signal · evidence attached</small></div><span className="signal-state signal-state-warm">{overview ? "REVIEW" : "UNAVAILABLE"}</span></div>
           </div>
         </article>
 
@@ -82,7 +76,7 @@ export default async function HomePage() {
 
       <section className="lower-grid"><Link className="launch-card" href="/sources"><span className="launch-kicker">START HERE</span><strong>Explore your<br /><em>engineering world.</em></strong><span className="launch-link">View connected sources <Icon name="arrow" size={14} /></span><span className="launch-orbit launch-orbit-a" /><span className="launch-orbit launch-orbit-b" /><span className="launch-planet" /></Link><article className="quote-card"><span className="quote-mark">“</span><p>Autonomy is earned through visibility, evidence and trust.</p><span className="quote-rule" /><small>AEO / FOUNDATION PRINCIPLE</small></article></section>
 
-      <footer className="page-footer"><span><b>AEO</b> · AUTONOMOUS ENGINEERING ORGANIZATION</span><span>LOCAL WORKSPACE <i>✦</i></span></footer>
+      <footer className="page-footer"><span><b>AEO</b> · AUTONOMOUS ENGINEERING ORGANIZATION</span><span>ENGINEERING WORKSPACE <i>✦</i></span></footer>
     </main>
   );
 }

@@ -98,8 +98,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
         <div className="workspace-switcher">
           <span className="workspace-avatar">A</span>
-          <span className="workspace-copy"><strong>My workspace</strong><small>Local / shadow mode</small></span>
-          <span className="workspace-chevron">⌄</span>
+          <span className="workspace-copy"><strong>Engineering workspace</strong><small>Access controlled</small></span>
         </div>
 
         <nav aria-label="Main navigation" className="navigation">
@@ -122,17 +121,17 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
         <div className="sidebar-spacer" />
         <div className="sidebar-status-card">
-          <div className="sidebar-status-top"><span className="status-pulse" /> SYSTEM ONLINE <span className="sidebar-status-icon"><Icon name="activity" size={14} /></span></div>
-          <strong>Shadow mode is active</strong>
-          <span>Read-only observation across your engineering world.</span>
+          <div className="sidebar-status-top">AUTHORITY BOUNDARY <span className="sidebar-status-icon"><Icon name="activity" size={14} /></span></div>
+          <strong>Evidence before action</strong>
+          <span>Mission execution requires current scope, policy, budget and independent verification.</span>
         </div>
-        <div className="sidebar-footer"><span><i /> LOCAL ENVIRONMENT</span><b>v0.1</b></div>
+        <div className="sidebar-footer"><span>CONTROL PLANE</span><b>v0.1</b></div>
       </aside>
 
       <div className="shell-main">
         <header className="topbar">
           <div className="breadcrumb"><span>AEO / CONTROL ROOM</span><b>/</b> {label}</div>
-          <div className="topbar-actions"><div className="topbar-live"><i /> LIVE</div><div className="topbar-divider" /><ApiStatus /><button aria-label="Settings" className="icon-button" type="button"><Icon name="settings" size={16} /></button></div>
+          <div className="topbar-actions"><ApiStatus /><Link aria-label="Provider settings" className="icon-button" href="/providers"><Icon name="settings" size={16} /></Link></div>
         </header>
         <div className="shell-content">{children}</div>
       </div>

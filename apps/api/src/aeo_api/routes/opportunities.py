@@ -130,7 +130,7 @@ async def list_opportunities(
                 "evidence": evidence_by_opportunity[opportunity.id],
             }
         )
-    return {"opportunities": items, "count": len(items)}
+    return {"opportunities": items, "count": len(items), "local_observer": access.local}
 
 
 @router.post("/opportunities/recompute", status_code=status.HTTP_202_ACCEPTED)

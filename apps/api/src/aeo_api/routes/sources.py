@@ -97,6 +97,7 @@ async def list_sources(
         "github_credential_configured": access.local and bool(settings.github_token_value),
         "github_public_repositories": settings.github_public_repositories if access.local else [],
         "sync_available": access.local and bool(settings.github_token_value or settings.github_public_repositories),
+        "local_observer": access.local,
         "sync_interval_seconds": settings.github_sync_interval_seconds,
         "mode": "read_only",
     }
@@ -186,7 +187,10 @@ async def list_observations(
         )
         if connection is None:
             raise HTTPException(status_code=404, detail="Source not found")
-        statement = statement.where(Observation.asset_id == connection.asset_id)
+        statement = statement.where(
+            Observation.asset_id == connection.asset_id,
+            Observation.source_key == f"{connection.provider}:{connection.external_id}",
+        )
 
     rows = await session.execute(statement)
     observations = []

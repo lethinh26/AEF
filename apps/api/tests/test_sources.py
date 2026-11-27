@@ -57,6 +57,7 @@ async def test_sources_api_exposes_persisted_github_retry_deadline(monkeypatch) 
 
     result = await list_sources(DummySession())
 
+    assert result["local_observer"] is True
     assert result["repositories"][0]["retry_after_at"] == retry_after_at
 
 

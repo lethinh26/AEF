@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readObserver } from "@/lib/observer-read";
 import { SourceSyncButton } from "@/components/source-sync-button";
 
 export const dynamic = "force-dynamic";
@@ -26,20 +27,11 @@ type SourcesResponse = {
   sync_available: boolean;
   sync_interval_seconds: number;
   mode: string;
+  local_observer: boolean;
 };
 
 async function loadSources(): Promise<SourcesResponse | null> {
-  const apiBaseUrl = process.env.AEO_API_INTERNAL_URL ?? "http://127.0.0.1:8100";
-  try {
-    const response = await fetch(new URL("/v1/sources", apiBaseUrl), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (!response.ok) return null;
-    return (await response.json()) as SourcesResponse;
-  } catch {
-    return null;
-  }
+  return readObserver<SourcesResponse>("/v1/sources");
 }
 
 function formatDate(value: string | null): string {
@@ -80,7 +72,7 @@ export default async function SourcesPage() {
       {!data ? (
         <section className="data-empty-state">
           <h2>Control plane unavailable</h2>
-          <p>Start the local API and database, then reload this page.</p>
+          <p>Check your authenticated session and service availability, then reload this page.</p>
         </section>
       ) : (
         <>
@@ -102,16 +94,16 @@ export default async function SourcesPage() {
             </div>
           </section>
 
-          {!data.github_credential_configured ? (
+          {data.local_observer && data.repositories.some(source => source.credential_required) ? (
             <section className="credential-notice">
-              <div><strong>Private repository access is waiting for a credential</strong><p>Clucky is public and can sync anonymously. New-API is private and will remain waiting until you configure a fine-grained token restricted to the selected repositories with Metadata, Contents, Issues, Pull requests and Actions set to Read-only. Store it as <code>AEO_GITHUB_TOKEN</code> in your local <code>.env</code>, then restart the API and worker.</p></div>
+              <div><strong>Repository access requires configuration</strong><p>Private sources require operator-provisioned, repository-scoped read-only access. Public sources may support anonymous observation. No credential should be entered in this browser view.</p></div>
               <span className="notice-state">WAITING</span>
             </section>
           ) : null}
 
           <section className="data-section-heading">
             <div><span className="section-kicker">YOUR ENGINEERING WORLD</span><h2>Repository connections</h2></div>
-            <SourceSyncButton disabled={!data.sync_available} />
+            {data.local_observer ? <SourceSyncButton disabled={!data.sync_available} /> : <span>Shared observer · read only</span>}
           </section>
 
           <section className="source-list">
