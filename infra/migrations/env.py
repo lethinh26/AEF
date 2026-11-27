@@ -10,6 +10,7 @@ from aeo_platform import (  # noqa: F401
     mission_models,
     outcome_models,
     portfolio_models,
+    pr_delivery_models,
     provider_models,
 )
 from aeo_platform.config import get_settings
