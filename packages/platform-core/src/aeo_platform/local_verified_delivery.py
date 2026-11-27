@@ -1,0 +1,945 @@
+"""Trusted, fixture-only composition of verified custody, Git CAS and PR admission.
+
+This module deliberately has no HTTP transport, credential resolver, worker/API
+registration, or production Git push authority. The existing PR service may
+use this resolver/fence and call publish_for_claimed_intent in a controlled
+fixture preflight. All facts are derived from durable records and actual bytes.
+"""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from datetime import timedelta
+from uuid import UUID, uuid5
+
+from aeo_contracts.authority import RuntimeFacts
+from aeo_contracts.budgets import BudgetUnits, ReservationStatus, utc_month_start
+from aeo_contracts.governance import (
+    ActionKind,
+    ActionPermit,
+    ActionRequest,
+    ActionTarget,
+    DecisionOutcome,
+    PolicyDecision,
+    Principal,
+    PrincipalType,
+    RiskClass,
+    contract_digest,
+)
+from aeo_contracts.missions import (
+    CriterionEvidence,
+    DeliveryKind,
+    EvidenceResult,
+    MissionState,
+    VerificationReport,
+)
+from aeo_contracts.pr_delivery import DeliveryState, PRDeliveryPins
+from aeo_contracts.runtime import RuntimeBinding
+from aeo_contracts.verification import (
+    EvidenceRecord,
+    RunnerProfile,
+    VerificationBinding,
+    VerificationReason,
+    VerificationResult,
+    case_set_digest,
+)
+from sqlalchemy import select
+
+from aeo_platform.authority import database_clock, effective_epoch, lock_authority
+from aeo_platform.authority_gateway import PostgresAuthorizationStore
+from aeo_platform.authority_models import AuthorityApproval, AuthorityDecision, AuthorityPermit
+from aeo_platform.budgets import get_budget_reservation
+from aeo_platform.git_workspace import (
+    MAX_SNAPSHOT_BYTES,
+    GitSnapshot,
+    GitSnapshotLoader,
+    changed_paths,
+)
+from aeo_platform.governance import GatewayAuthorizer
+from aeo_platform.local_git_delivery import CanonicalHead, DisposableGitRemote, derive_head
+from aeo_platform.local_mission_verification import _MAX_EVIDENCE_BYTES, _required
+from aeo_platform.mission_models import MissionCheckpoint, MissionEvent
+from aeo_platform.mission_workspace_custody import WorkspaceCustody, _current, _key, _scope
+from aeo_platform.missions import _checkpoint_view
+from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent
+from aeo_platform.pr_delivery_models import PRDeliveryIntent
+from aeo_platform.runtime_protocol import sha256_bytes
+from aeo_platform.test_reports import parse_json_bytes, parse_structured_report
+from aeo_platform.verification import (
+    IndependentVerifier,
+    ProtectedTestRegistry,
+    evaluate_verification_gate,
+)
+
+_STATES = {MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL, MissionState.DELIVERING}
+# Two logical operations: isolated local ref materialization and the PR action.
+# The existing gateway atomically reserves these units before dispatch.
+_QUOTE = BudgetUnits(cost_microusd=0, requests=2, steps=2, seconds=30)
+
+
+class VerifiedDeliveryDenied(ValueError):
+    """Bounded diagnosis without artifact bytes, paths or remote data."""
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VerifiedCandidate:
+    baseline: GitSnapshot
+    candidate: GitSnapshot
+    checkpoint_digest: str
+    verification_digest: str
+    head: CanonicalHead
+    paths: tuple[str, ...]
+
+
+async def _artifact(session, custody, binding, asset, ref, *, key, media, limit):
+    row = await session.scalar(
+        select(ArtifactMetadata).where(
+            ArtifactMetadata.tenant_id == binding.tenant_id, ArtifactMetadata.id == ref.id
+        )
+    )
+    if not (
+        row is not None
+        and row.storage_key == key
+        and row.media_type == media
+        and row.sha256 == ref.digest[7:]
+        and row.classification == asset.data_class.value
+        and 0 < row.size_bytes <= limit
+    ):
+        raise VerifiedDeliveryDenied("delivery_artifact_metadata_mismatch")
+    body = await custody.store.get_bytes(key, max_bytes=limit)
+    if len(body) != row.size_bytes or sha256_bytes(body) != ref.digest:
+        raise VerifiedDeliveryDenied("delivery_artifact_digest_mismatch")
+    return body
+
+
+async def _mission_event(session, binding, operation):
+    return await session.scalar(
+        select(MissionEvent).where(
+            MissionEvent.tenant_id == binding.tenant_id,
+            MissionEvent.mission_id == binding.mission_id,
+            MissionEvent.operation_id == operation,
+        )
+    )
+
+
+def _read_record(document, expected, entry, verifier, runner, *, baseline):
+    if not isinstance(document, dict) or set(document) != {"record", "report"}:
+        raise VerifiedDeliveryDenied("verification_document_mismatch")
+    record = EvidenceRecord.model_validate(document["record"])
+    evidence, receipt = record.evidence, record.evidence.receipt
+    if (
+        evidence.binding != expected
+        or evidence.pin != entry.pin
+        or evidence.verifier != verifier
+        or receipt is None
+        or receipt.runner != runner
+        or receipt.binding != expected
+        or receipt.pin != entry.pin
+        or receipt.profile != RunnerProfile.SANDBOX_STRUCTURED_V1
+        or evidence.profile != receipt.profile
+        or receipt.runner_version != entry.registration.runner_version
+        or evidence.counts is None
+        or evidence.verified_input_digest != expected.input_digest
+        or evidence.verified_artifact_digest != expected.artifact_digest
+        or evidence.verified_oracle_digest != entry.pin.oracle_digest
+        or not isinstance(document["report"], str)
+    ):
+        raise VerifiedDeliveryDenied("verification_record_mismatch")
+    report = document["report"].encode("utf-8")
+    parsed = parse_structured_report(report)
+    if (
+        receipt.report_digest != sha256_bytes(report)
+        or parsed.counts != evidence.counts
+        or set(case.case_id for case in parsed.cases) != set(entry.registration.required_case_ids)
+        or evidence.verified_case_set_digest
+        != case_set_digest(entry.registration.required_case_ids)
+        or parsed.counts.total != parsed.counts.passed + parsed.counts.failed
+        or not parsed.counts.total
+        or receipt.exit_code != (0 if parsed.counts.all_passed else 1)
+        or evidence.result
+        != (VerificationResult.PASS if parsed.counts.all_passed else VerificationResult.FAIL)
+        or evidence.reason
+        != (
+            VerificationReason.VERIFIED
+            if parsed.counts.all_passed
+            else VerificationReason.TEST_FAILURE
+        )
+        or evidence.reason not in {VerificationReason.TEST_FAILURE, VerificationReason.VERIFIED}
+        or evidence.result
+        not in (
+            {VerificationResult.PASS, VerificationResult.FAIL}
+            if baseline
+            else {VerificationResult.PASS}
+        )
+        or receipt.started_at < entry.approval.approved_at
+        or receipt.finished_at - receipt.started_at
+        > timedelta(seconds=entry.registration.timeout_seconds)
+    ):
+        raise VerifiedDeliveryDenied("verification_report_mismatch")
+    return record
+
+
+async def _load_verified_candidate(
+    session,
+    custody: WorkspaceCustody,
+    coordinator: Principal,
+    binding: RuntimeBinding,
+    registry: ProtectedTestRegistry,
+    verifier: Principal,
+    runner: Principal,
+) -> VerifiedCandidate:
+    """Read original seal, exact independent report, current registry and settlement.
+
+    WorkspaceCustody.load is intentionally limited to VERIFYING/READY. Reuse
+    its current lease and scope checks; re-open the same immutable object
+    keys in the later delivery states without relaxing the shared loader.
+    """
+    mission, _, asset = await _current(session, coordinator, binding, _STATES)
+    if (
+        mission.spec.delivery != DeliveryKind.PULL_REQUEST
+        or mission.warrant is None
+        or mission.checkpoint is None
+        or ActionKind.CREATE_PR not in mission.warrant.scope.actions
+        or ActionKind.CREATE_PR not in asset.approval_actions
+        or any(
+            actor.tenant_id != binding.tenant_id or actor.type != PrincipalType.SERVICE_WORKER
+            for actor in (coordinator, verifier, runner)
+        )
+        or len({coordinator.id, verifier.id, runner.id, binding.principal.id}) != 4
+    ):
+        raise VerifiedDeliveryDenied("verified_delivery_scope_denied")
+    current = mission.checkpoint
+    checkpoint = current.checkpoint
+    op = uuid5(binding.run_id, "independent-verification")
+    if (
+        checkpoint.task_id != binding.run_id
+        or checkpoint.has_unknown_effects
+        or checkpoint.plan_version != binding.plan_version
+        or checkpoint.warrant_version != binding.warrant_version
+        or checkpoint.policy_version != binding.policy_version
+        or checkpoint.base_commit != mission.spec.target.base_commit
+        or len(checkpoint.artifacts) != 3
+        or checkpoint.artifacts[0].id != uuid5(binding.run_id, "baseline")
+        or checkpoint.artifacts[1].id != uuid5(binding.run_id, "candidate")
+        or checkpoint.artifacts[2].id != uuid5(op, "evidence")
+        or mission.verified_artifact_digest is None
+        or mission.verified_artifact_digest != mission.candidate_artifact_digest
+        or mission.verified_artifact_digest != checkpoint.artifact_digest
+        or checkpoint.workspace_digest != checkpoint.artifact_digest
+        or checkpoint.artifacts[1].digest != checkpoint.artifact_digest
+    ):
+        raise VerifiedDeliveryDenied("verified_checkpoint_missing")
+    base_ref, candidate_ref, evidence_ref = checkpoint.artifacts
+    sealed = await _mission_event(session, binding, uuid5(binding.run_id, "seal-checkpoint"))
+    verifying = await _mission_event(session, binding, uuid5(binding.run_id, "enter-verifying"))
+    verified_checkpoint = await _mission_event(session, binding, uuid5(op, "checkpoint"))
+    ready = await _mission_event(session, binding, uuid5(op, "ready"))
+    if not (
+        sealed is not None
+        and verifying is not None
+        and verified_checkpoint is not None
+        and ready is not None
+        and sealed.actor_id == coordinator.id
+        and sealed.actor_type == PrincipalType.SERVICE_WORKER
+        and sealed.checkpoint_id is not None
+        and verifying.previous_event_id == sealed.id
+        and verifying.state == MissionState.VERIFYING
+        and verified_checkpoint.previous_event_id == verifying.id
+        and verified_checkpoint.checkpoint_id == current.id
+        and verified_checkpoint.sequence == current.sequence
+        and ready.previous_event_id == verified_checkpoint.id
+        and ready.sequence == current.sequence + 1 <= mission.row_version
+        and ready.previous_state == MissionState.VERIFYING
+        and ready.state == MissionState.READY_TO_DELIVER
+        and ready.actor_type == PrincipalType.SERVICE_WORKER
+        and ready.actor_id == verified_checkpoint.actor_id == verifier.id
+        and ready.plan_version == binding.plan_version
+        and ready.artifact_digest == checkpoint.artifact_digest
+        and ready.verification_id == evidence_ref.id
+        and ready.verification_digest == ready.evidence_digest == evidence_ref.digest
+        and ready.spec_digest == contract_digest(mission.spec)
+        and ready.warrant_digest == contract_digest(mission.warrant)
+    ):
+        raise VerifiedDeliveryDenied("independent_ready_event_missing")
+    old_row = await session.scalar(
+        select(MissionCheckpoint).where(
+            MissionCheckpoint.tenant_id == binding.tenant_id,
+            MissionCheckpoint.mission_id == binding.mission_id,
+            MissionCheckpoint.id == sealed.checkpoint_id,
+        )
+    )
+    if old_row is None:
+        raise VerifiedDeliveryDenied("original_seal_missing")
+    old = _checkpoint_view(old_row)
+    if (
+        old.sequence != sealed.sequence
+        or old.checkpoint.artifacts != (base_ref, candidate_ref)
+        or old.checkpoint.artifact_digest != checkpoint.artifact_digest
+        or old.checkpoint.has_unknown_effects
+    ):
+        raise VerifiedDeliveryDenied("original_seal_mismatch")
+    # Explicit reads keep the asynchronous object access sequential and bounded.
+    baseline = GitSnapshot.parse(
+        await _artifact(
+            session,
+            custody,
+            binding,
+            asset,
+            base_ref,
+            key=_key(binding, base_ref),
+            media="application/x-tar",
+            limit=MAX_SNAPSHOT_BYTES,
+        )
+    )
+    candidate = GitSnapshot.parse(
+        await _artifact(
+            session,
+            custody,
+            binding,
+            asset,
+            candidate_ref,
+            key=_key(binding, candidate_ref),
+            media="application/x-tar",
+            limit=MAX_SNAPSHOT_BYTES,
+        )
+    )
+    _scope(mission, asset, baseline, candidate)
+    paths = changed_paths(baseline, candidate)
+    if (
+        baseline.digest != base_ref.digest
+        or candidate.digest != candidate_ref.digest
+        or not paths
+        or len(paths) != checkpoint.changed_files
+    ):
+        raise VerifiedDeliveryDenied("verified_tree_mismatch")
+    evidence_key = (
+        f"mission-workspaces/{binding.tenant_id}/{binding.mission_id}/{binding.run_id}/"
+        f"{evidence_ref.id}/{evidence_ref.digest[7:]}.json"
+    )
+    body = await _artifact(
+        session,
+        custody,
+        binding,
+        asset,
+        evidence_ref,
+        key=evidence_key,
+        media="application/json",
+        limit=_MAX_EVIDENCE_BYTES,
+    )
+    document = parse_json_bytes(body, max_bytes=_MAX_EVIDENCE_BYTES)
+    criteria, entries = await _required(
+        session, binding, mission, IndependentVerifier(registry, verifier, ()), coordinator
+    )
+    if (
+        not isinstance(document, dict)
+        or set(document)
+        != {"kind", "runtime_binding_digest", "input_checkpoint_digest", "observations"}
+        or document["kind"] != "verification.local_cli_v1"
+        or document["runtime_binding_digest"] != contract_digest(binding)
+        or document["input_checkpoint_digest"] != old.digest
+        or not isinstance(document["observations"], list)
+        or len(document["observations"]) != len(criteria)
+        or any(entry.registration.runner_id != runner.id for entry in entries)
+    ):
+        raise VerifiedDeliveryDenied("verification_provenance_mismatch")
+    vb = VerificationBinding(
+        tenant_id=binding.tenant_id,
+        asset_id=binding.asset_id,
+        mission_id=binding.mission_id,
+        goal_version=binding.goal_version,
+        plan_version=binding.plan_version,
+        policy_version=binding.policy_version,
+        warrant_version=binding.warrant_version,
+        authority_epoch=binding.authority_epoch,
+        executor=binding.principal,
+        risk=mission.warrant.scope.max_risk,
+        input_digest=baseline.digest,
+        artifact_digest=candidate.digest,
+    )
+    records = []
+    all_runs = set()
+    for row, criterion, entry in zip(document["observations"], criteria, entries, strict=True):
+        if (
+            not isinstance(row, dict)
+            or set(row) != {"criterion_id", "baseline", "candidate"}
+            or row["criterion_id"] != criterion.id
+        ):
+            raise VerifiedDeliveryDenied("verification_criterion_mismatch")
+        before = _read_record(
+            row["baseline"],
+            vb.model_copy(update={"artifact_digest": baseline.digest}),
+            entry,
+            verifier,
+            runner,
+            baseline=True,
+        )
+        after = _read_record(row["candidate"], vb, entry, verifier, runner, baseline=False)
+        for record in (before, after):
+            run_id = record.evidence.receipt.run_id
+            if run_id in all_runs or record.evidence.produced_at > ready.recorded_at:
+                raise VerifiedDeliveryDenied("verification_run_reused")
+            all_runs.add(run_id)
+        records.append(after)
+    now = await database_clock(session)
+    if not evaluate_verification_gate(
+        registry,
+        vb,
+        tuple(entry.pin for entry in entries),
+        tuple(records),
+        input_bytes=baseline.artifact,
+        artifact=candidate.artifact,
+        now=now,
+    ).satisfied:
+        raise VerifiedDeliveryDenied("verification_gate_denied")
+    report = VerificationReport(
+        evidence_id=evidence_ref.id,
+        verifier=verifier,
+        artifact_digest=candidate.digest,
+        report_digest=evidence_ref.digest,
+        results=tuple(
+            CriterionEvidence(
+                criterion_id=criterion.id,
+                result=EvidenceResult.PASS,
+                evidence_digest=rec.digest,
+                tests_executed=rec.evidence.counts.total,
+            )
+            for criterion, rec in zip(criteria, records, strict=True)
+        ),
+    )
+    started = await session.get(AuditEvent, uuid5(op, "started"))
+    settled = await session.get(AuditEvent, uuid5(op, "settled"))
+    if not (
+        started is not None
+        and settled is not None
+        and started.tenant_id == settled.tenant_id == binding.tenant_id
+        and started.actor == settled.actor == f"service_worker:{verifier.id}"
+        and started.action == "verification.started"
+        and settled.action == "verification.settled"
+        and started.correlation_id == settled.correlation_id == binding.run_id
+        and started.resource_id == settled.resource_id == str(binding.mission_id)
+        and started.details.get("checkpoint_digest") == old.digest
+        and settled.outcome == "pass"
+        and settled.details.get("evidence_digest") == evidence_ref.digest
+        and settled.details.get("report_digest") == contract_digest(report)
+        and started.details.get("reservation_id") == settled.details.get("reservation_id")
+    ):
+        raise VerifiedDeliveryDenied("verification_settlement_missing")
+    hold = await get_budget_reservation(
+        session, tenant_id=binding.tenant_id, reservation_id=UUID(settled.details["reservation_id"])
+    )
+    if not (
+        hold is not None
+        and hold.status == ReservationStatus.SETTLED
+        and hold.mission_id == binding.mission_id
+        and hold.goal_id == binding.goal_id
+        and hold.goal_version == binding.goal_version
+        and hold.operation_id == op
+        and hold.claim_id == uuid5(op, "claim")
+        and hold.action_digest == started.details.get("action_digest")
+        and hold.settlement is not None
+        and hold.settlement.evidence_digest == evidence_ref.digest
+        and hold.settlement.actual.requests == hold.settlement.actual.steps == 2 * len(criteria)
+        and hold.settlement.actual.seconds > 0
+    ):
+        raise VerifiedDeliveryDenied("verification_budget_not_settled")
+    live, _, _ = await _current(session, coordinator, binding, _STATES)
+    if live != mission:
+        raise VerifiedDeliveryDenied("verified_candidate_changed")
+    head = derive_head(
+        baseline,
+        candidate,
+        tenant_id=binding.tenant_id,
+        mission_id=binding.mission_id,
+        plan_version=binding.plan_version,
+        verification_digest=evidence_ref.digest,
+    )
+    return VerifiedCandidate(baseline, candidate, current.digest, evidence_ref.digest, head, paths)
+
+
+async def load_verified_candidate(
+    session,
+    custody: WorkspaceCustody,
+    coordinator: Principal,
+    binding: RuntimeBinding,
+    registry: ProtectedTestRegistry,
+    verifier: Principal,
+    runner: Principal,
+) -> VerifiedCandidate:
+    try:
+        return await _load_verified_candidate(
+            session,
+            custody,
+            coordinator,
+            binding,
+            registry,
+            verifier,
+            runner,
+        )
+    except VerifiedDeliveryDenied:
+        raise
+    except Exception:
+        # Pydantic/parser/storage failures may contain hidden test or raw data.
+        raise VerifiedDeliveryDenied("verified_delivery_unavailable") from None
+
+
+async def _fixture_repository(session, binding):
+    row = await session.scalar(
+        select(Asset)
+        .where(
+            Asset.tenant_id == binding.tenant_id,
+            Asset.id == binding.asset_id,
+            Asset.status == "active",
+            Asset.asset_type == "repository",
+        )
+        .with_for_update(read=True)
+    )
+    if row is None:
+        raise VerifiedDeliveryDenied("local_fixture_asset_required")
+    metadata = row.metadata_json
+    slug = metadata.get("external_id")
+    # Explicit deployment fixture marker plus synthetic namespace. No live
+    # GitHub credential or repository can be selected by a model.
+    if not (
+        metadata.get("local_pr_fixture") is True
+        and metadata.get("provider") == "github"
+        and isinstance(slug, str)
+        and slug.startswith("fixture/")
+        and row.canonical_ref == f"https://github.com/{slug}"
+    ):
+        raise VerifiedDeliveryDenied("local_fixture_asset_required")
+    return slug
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class LocalVerifiedDelivery:
+    """Installed resolver and fence for one verified synthetic delivery operation."""
+
+    custody: WorkspaceCustody
+    coordinator: Principal
+    binding: RuntimeBinding
+    registry: ProtectedTestRegistry
+    verifier: Principal
+    runner: Principal
+    material: VerifiedCandidate
+    remote: DisposableGitRemote
+    pins: PRDeliveryPins
+    request: ActionRequest
+
+    @classmethod
+    async def prepare(
+        cls,
+        *,
+        custody: WorkspaceCustody,
+        coordinator: Principal,
+        binding: RuntimeBinding,
+        registry: ProtectedTestRegistry,
+        verifier: Principal,
+        runner: Principal,
+        source: GitSnapshotLoader,
+    ):
+        binding = RuntimeBinding.model_validate(binding.model_dump(mode="python"))
+        async with custody.sessions.begin() as session:
+            mission, _, _ = await _current(
+                session, coordinator, binding, {MissionState.READY_TO_DELIVER}
+            )
+            slug = await _fixture_repository(session, binding)
+            material = await load_verified_candidate(
+                session, custody, coordinator, binding, registry, verifier, runner
+            )
+        remote = await DisposableGitRemote.create(
+            source,
+            material.baseline,
+            tenant_id=binding.tenant_id,
+            mission_id=binding.mission_id,
+            target=mission.spec.target,
+        )
+        try:
+            pins = PRDeliveryPins(
+                operation_id=uuid5(binding.run_id, "local-fixture-pr-delivery"),
+                tenant_id=binding.tenant_id,
+                mission_id=binding.mission_id,
+                plan_version=binding.plan_version,
+                target=mission.spec.target,
+                artifact_digest=material.candidate.digest,
+                repository=slug,
+                # This ID belongs exclusively to the self-created synthetic
+                # repo; it is never a live GitHub repository identifier.
+                repository_id=(remote.id.int & (2**63 - 1)) or 1,
+                head_commit=material.head.oid,
+            )
+            request = ActionRequest(
+                principal=binding.principal,
+                mission_id=binding.mission_id,
+                goal_id=binding.goal_id,
+                warrant_version=binding.warrant_version,
+                plan_version=binding.plan_version,
+                policy_version=binding.policy_version,
+                target=ActionTarget(
+                    kind=ActionKind.CREATE_PR,
+                    asset_id=binding.asset_id,
+                    environment=pins.target.environment,
+                    args_digest=contract_digest(pins),
+                    base_commit=pins.target.base_commit,
+                    branch=pins.target.branch,
+                    target_branch=pins.target.base_branch,
+                    paths=material.paths,
+                    artifact_digest=pins.artifact_digest,
+                ),
+            )
+            result = cls(
+                custody,
+                coordinator,
+                binding,
+                registry,
+                verifier,
+                runner,
+                material,
+                remote,
+                pins,
+                request,
+            )
+            async with custody.sessions.begin() as session:
+                await result._fresh(session)
+            return result
+        except BaseException:
+            remote.close()
+            raise
+
+    def close(self):
+        self.remote.close()
+
+    def authorizer(self):
+        return GatewayAuthorizer(
+            PostgresAuthorizationStore(
+                self.custody.sessions,
+                authenticated_principal=self.binding.principal,
+                operation_id=self.pins.operation_id,
+                runtime_facts_resolver=self,
+                execution_fence=self,
+            )
+        )
+
+    async def _fresh(self, session):
+        material = await load_verified_candidate(
+            session,
+            self.custody,
+            self.coordinator,
+            self.binding,
+            self.registry,
+            self.verifier,
+            self.runner,
+        )
+        if (
+            material != self.material
+            or await _fixture_repository(session, self.binding) != self.pins.repository
+        ):
+            raise VerifiedDeliveryDenied("delivery_pins_changed")
+        return material
+
+    async def _live(self, session, states=_STATES):
+        mission, lease, asset = await _current(session, self.coordinator, self.binding, states)
+        if (
+            mission.checkpoint is None
+            or mission.checkpoint.digest != self.material.checkpoint_digest
+            or mission.spec.target != self.pins.target
+            or mission.verified_artifact_digest != self.pins.artifact_digest
+            or mission.candidate_artifact_digest != self.pins.artifact_digest
+            or ActionKind.CREATE_PR not in asset.approval_actions
+            or await _fixture_repository(session, self.binding) != self.pins.repository
+        ):
+            raise VerifiedDeliveryDenied("delivery_pins_changed")
+        return mission, lease
+
+    @property
+    def _intent_id(self):
+        return uuid5(self.pins.operation_id, "local-git-started")
+
+    @property
+    def _observed_id(self):
+        return uuid5(self.pins.operation_id, "local-git-observed")
+
+    async def resolve(self, session, *, request, phase):
+        """Actual gateway facts; budget availability is resolved by its DB store."""
+        try:
+            if request != self.request or phase not in {"evaluate", "authorize", "claim"}:
+                return None
+            await self._fresh(session)
+            mission, lease = await self._live(session)
+            if await session.get(
+                AuditEvent, self._intent_id
+            ) is not None or not await self.remote.absent(self.pins, self.material.head):
+                return None
+            now = await database_clock(session)
+            deadline = min(
+                mission.warrant.expires_at,
+                lease.expires_at,
+                lease.hard_deadline,
+                mission.started_at + timedelta(seconds=mission.spec.resources.max_elapsed_seconds),
+            )
+            if now + timedelta(seconds=_QUOTE.seconds) >= deadline:
+                return None
+            return RuntimeFacts(
+                request_digest=contract_digest(self.request),
+                args_digest=contract_digest(self.pins),
+                observed_at=now,
+                expires_at=min(now + timedelta(seconds=20), deadline),
+                risk=RiskClass.R1,
+                tool_args_validated=True,
+                canonical_paths_verified=True,
+                sandbox_attested=True,
+                data_policy_allowed=True,
+                lease_available=True,
+                # Fixed one-operation local fixture, no shared/live endpoint.
+                rate_available=True,
+                evidence_ready=True,
+                reservation=_QUOTE,
+            )
+        except Exception:
+            return None
+
+    async def _intent(self, session):
+        return await session.scalar(
+            select(PRDeliveryIntent)
+            .where(
+                PRDeliveryIntent.operation_id == self.pins.operation_id,
+                PRDeliveryIntent.tenant_id == self.binding.tenant_id,
+                PRDeliveryIntent.mission_id == self.binding.mission_id,
+                PRDeliveryIntent.principal_id == self.binding.principal.id,
+            )
+            .with_for_update()
+        )
+
+    async def _permit(self, session, intent):
+        return await session.scalar(
+            select(AuthorityPermit)
+            .where(
+                AuthorityPermit.id == intent.permit_id,
+                AuthorityPermit.tenant_id == self.binding.tenant_id,
+                AuthorityPermit.mission_id == self.binding.mission_id,
+                AuthorityPermit.operation_id == self.pins.operation_id,
+            )
+            .with_for_update()
+        )
+
+    def _audit_details(self, permit):
+        return {
+            "binding_digest": contract_digest(self.binding),
+            "pins": contract_digest(self.pins),
+            "request": contract_digest(self.request),
+            "provenance": self.material.head.provenance_digest,
+            "remote_id": str(self.remote.id),
+            "head": self.material.head.oid,
+            "base": self.material.head.base,
+            "permit_id": str(permit.id),
+            "budget_reservation_id": str(permit.budget_reservation_id),
+            "lease_id": str(self.binding.resource_lease_id),
+            "fence": self.binding.resource_lease_fence,
+        }
+
+    def _matches_audit(self, row, permit, *, observed=False):
+        if row is None:
+            return False
+        details = self._audit_details(permit)
+        if observed:
+            digest = row.details.get("observation")
+            if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+                return False
+            details = {**details, "observation": digest}
+        return (
+            row.id == (self._observed_id if observed else self._intent_id)
+            and row.tenant_id == self.binding.tenant_id
+            and row.correlation_id == self.pins.operation_id
+            and row.resource_id == str(self.binding.mission_id)
+            and row.actor == f"{self.binding.principal.type.value}:{self.binding.principal.id}"
+            and row.action
+            == ("delivery.local_git.observed" if observed else "delivery.local_git.started")
+            and row.outcome == ("observed" if observed else "started")
+            and row.details == details
+        )
+
+    async def _claimed(self, session):
+        """Actual exact live claimed permit + consumed approval + budget hold."""
+        global_row, local = await lock_authority(session, self.binding.tenant_id)
+        mission, lease = await self._live(session, {MissionState.DELIVERING})
+        intent = await self._intent(session)
+        if not (
+            intent is not None
+            and intent.state == DeliveryState.PREPARED
+            and intent.plan_version == self.binding.plan_version
+            and intent.pin_digest == contract_digest(self.pins)
+            and PRDeliveryPins.model_validate(intent.pins) == self.pins
+            and intent.request_digest == contract_digest(self.request)
+        ):
+            raise VerifiedDeliveryDenied("prepared_pr_intent_required")
+        row = await self._permit(session, intent)
+        if row is None or row.state != "claimed":
+            raise VerifiedDeliveryDenied("claimed_pr_permit_required")
+        permit = ActionPermit.model_validate(row.permit)
+        decision_row = await session.get(AuthorityDecision, row.decision_id)
+        decision = PolicyDecision.model_validate(decision_row.decision) if decision_row else None
+        if not (
+            row.digest == contract_digest(permit)
+            and row.id == permit.permit_id
+            and row.authority_epoch
+            == effective_epoch(global_row, local)
+            == self.binding.authority_epoch
+            and GatewayAuthorizer._matches_request(self.request, permit)
+            and decision_row is not None
+            and decision_row.tenant_id == self.binding.tenant_id
+            and decision_row.operation_id == self.pins.operation_id
+            and decision is not None
+            and decision.outcome == DecisionOutcome.ALLOW
+            and decision.binding == permit.binding
+            and decision.decision_id == permit.decision_id
+            and decision.principal == self.binding.principal
+            and decision.action_digest == contract_digest(self.request)
+            and decision.approval_ids
+        ):
+            raise VerifiedDeliveryDenied("claimed_pr_permit_required")
+        approvals = tuple(
+            await session.scalars(
+                select(AuthorityApproval).where(
+                    AuthorityApproval.tenant_id == self.binding.tenant_id,
+                    AuthorityApproval.operation_id == self.pins.operation_id,
+                    AuthorityApproval.id.in_(decision.approval_ids),
+                    AuthorityApproval.consumed_by == row.id,
+                    AuthorityApproval.status == "approved",
+                    AuthorityApproval.binding_digest == contract_digest(permit.binding),
+                )
+            )
+        )
+        hold = await get_budget_reservation(
+            session,
+            tenant_id=self.binding.tenant_id,
+            reservation_id=row.budget_reservation_id,
+        )
+        now = await database_clock(session)
+        if not (
+            len(approvals) == len(decision.approval_ids)
+            and all(
+                approval.consumed_at is not None
+                and approval.decided_at <= approval.consumed_at <= now < approval.expires_at
+                for approval in approvals
+            )
+            and hold is not None
+            and hold.status == ReservationStatus.STARTED
+            and hold.claim_id == row.id
+            and hold.operation_id == self.pins.operation_id
+            and hold.mission_id == self.binding.mission_id
+            and hold.goal_id == self.binding.goal_id
+            and hold.goal_version == self.binding.goal_version
+            and hold.action_digest == contract_digest(self.request)
+            and hold.amount == _QUOTE
+            and hold.started_at is not None
+            and hold.month_start == utc_month_start(now)
+        ):
+            raise VerifiedDeliveryDenied("delivery_budget_or_approval_missing")
+        deadline = min(
+            hold.expires_at,
+            hold.started_at + timedelta(seconds=hold.amount.seconds),
+            lease.expires_at,
+            lease.hard_deadline,
+            mission.warrant.expires_at,
+            mission.started_at + timedelta(seconds=mission.spec.resources.max_elapsed_seconds),
+            *(approval.expires_at for approval in approvals),
+        )
+        if now >= deadline:
+            raise VerifiedDeliveryDenied("delivery_window_expired")
+        return row, deadline
+
+    def _audit(self, permit, *, observation=None):
+        observed = observation is not None
+        details = self._audit_details(permit)
+        if observed:
+            details["observation"] = observation
+        return AuditEvent(
+            id=self._observed_id if observed else self._intent_id,
+            tenant_id=self.binding.tenant_id,
+            actor=f"{self.binding.principal.type.value}:{self.binding.principal.id}",
+            action="delivery.local_git.observed" if observed else "delivery.local_git.started",
+            resource_type="mission",
+            resource_id=str(self.binding.mission_id),
+            outcome="observed" if observed else "started",
+            correlation_id=self.pins.operation_id,
+            details=details,
+        )
+
+    async def _observe(self):
+        return await self.remote.observe(self.pins, self.material.head, self.material.candidate)
+
+    async def publish_for_claimed_intent(self):
+        """Called only by controlled PR preflight, after actual gateway claim.
+
+        Commit a one-use Git intent first. A subsequent invocation with an
+        existing intent can read/record exact evidence, but never repeat CAS.
+        Hold the current tenant authority lock during the bounded local CAS.
+        """
+        async with self.custody.sessions.begin() as session:
+            permit, _ = await self._claimed(session)
+            await self._fresh(session)
+            started = await session.get(AuditEvent, self._intent_id)
+            new = started is None
+            if new:
+                if not await self.remote.absent(self.pins, self.material.head):
+                    raise VerifiedDeliveryDenied("local_branch_not_absent")
+                session.add(self._audit(permit))
+            elif not self._matches_audit(started, permit):
+                raise VerifiedDeliveryDenied("local_publish_intent_mismatch")
+        async with self.custody.sessions.begin() as session:
+            permit, deadline = await self._claimed(session)
+            started = await session.get(AuditEvent, self._intent_id)
+            if not self._matches_audit(started, permit):
+                raise VerifiedDeliveryDenied("local_publish_intent_mismatch")
+            previous = await session.get(AuditEvent, self._observed_id)
+            remaining = (deadline - await database_clock(session)).total_seconds()
+            if remaining <= 0:
+                raise VerifiedDeliveryDenied("delivery_window_expired")
+            # No external transport. Time out/cancel safely, leaving intent
+            # durable. A missing ref after loss never grants a second CAS.
+            async with asyncio.timeout(min(8.0, remaining)):
+                if new and previous is None:
+                    try:
+                        await self.remote.publish(self.pins, self.material.head)
+                    except Exception:
+                        # The local Git transaction may already have committed.
+                        pass
+                observation = await self._observe()
+            if not observation:
+                raise VerifiedDeliveryDenied("local_publication_unconfirmed")
+            if previous is None:
+                session.add(self._audit(permit, observation=observation))
+            elif (
+                not self._matches_audit(previous, permit, observed=True)
+                or previous.details.get("observation") != observation
+            ):
+                raise VerifiedDeliveryDenied("local_publication_evidence_mismatch")
+            return observation
+
+    async def current(self, session):
+        """Gateway lease fence; once claimed require actual published ref proof."""
+        try:
+            await self._live(session)
+            intent = await self._intent(session)
+            if intent is None:
+                return True
+            permit = await self._permit(session, intent)
+            if permit is None:
+                return False
+            if permit.state == "issued":
+                return True
+            if permit.state != "claimed":
+                return False
+            if intent.state != DeliveryState.PREPARED:
+                return False
+            permit, _ = await self._claimed(session)
+            started = await session.get(AuditEvent, self._intent_id)
+            observed = await session.get(AuditEvent, self._observed_id)
+            if not self._matches_audit(started, permit) or not self._matches_audit(
+                observed, permit, observed=True
+            ):
+                return False
+            # Ref and immutable object identity are rechecked immediately before
+            # the PR boundary; a base/head move fences the request.
+            return await self._observe() == observed.details.get("observation")
+        except Exception:
+            return False
