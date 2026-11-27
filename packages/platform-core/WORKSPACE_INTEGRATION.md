@@ -7,6 +7,21 @@ delivery service.
 
 ## Worker composition
 
+For the first bounded single-task execution, use
+`LocalMissionStarter.start(coordinator, binding)` on the allocated scheduler
+lease. It checks the current owner-approved protected registry against the
+live goal owner, pins required test registrations, claims the lease once,
+and claims an actual preparation budget hold before PLANNING. It reads only
+the exact local Git commit and runs a fixed benign Docker probe (not repository
+code). It checks the lease, budget, authority, provider and plan again before
+EXECUTING. Preparation is settled and attributed in the same durable transition
+transaction. Missing oracles deny before execution; a failure after preparation
+has started requests lease reconciliation and retains unresolved usage.
+The preparation trace pins the baseline digest and required test registration
+digests for later independent verification. No model-supplied gate facts or
+credentials enter preparation. The starter is a trusted service composition,
+not a public API, general DAG planner, or worker-supervision loop.
+
 1. The operator provisions a dedicated local Git object mirror for each
    tenant/asset. Create `LocalRepositoryRegistry((LocalRepository(tenant_id,
    asset_id, GitSnapshotLoader(git_executable, object_repository)), ...))`.
@@ -147,3 +162,11 @@ forged self-report failure, artifact swap/protected-change rejection and
 container-generated-file isolation. The combined integration fixture uses
 actual durable authorization/permit/budget services with synthetic registered
 provider grant and no provider call. No production credentials are used.
+
+The durable integration variant also exercises the real RESERVING -> PLANNING
+-> EXECUTING gates, missing-oracle denial, single-use admission, preparation
+budget settlement, checkpoint and S3 reload. A missing pinned Docker image
+leaves the mission PLANNING, with its started hold retained and resource lease
+requiring reconciliation; no execution permit is issued. All three variants
+passed against fresh migrations 0001-0015. This does not prove physical stop
+observation or automated resume of an interrupted preparation.

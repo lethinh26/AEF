@@ -135,7 +135,10 @@ async def _current(session, coordinator, binding, states):
         or mission.spec.goal_id != binding.goal_id
         or mission.spec.target.asset_id != binding.asset_id
         or mission.warrant.principal != binding.principal
-        or mission.started_at is None
+        or (
+            mission.started_at is None
+            and mission.state not in {MissionState.RESERVING, MissionState.PLANNING}
+        )
     ):
         raise CustodyDenied("mission_not_current")
     policy = await current_policy(session, local)
@@ -200,6 +203,8 @@ async def _usage(session, binding, executed_permits, *, baseline_digest, candida
                     (
                         "runtime.provider.started",
                         "runtime.provider.settled",
+                        "runtime.preparation.started",
+                        "runtime.preparation.settled",
                         "runtime.tool.completed",
                         "runtime.tool.uncertain",
                     )
@@ -305,6 +310,32 @@ async def _usage(session, binding, executed_permits, *, baseline_digest, candida
         for row in traces
         if row.action == "runtime.provider.settled"
     }
+    prep_starts = [row for row in traces if row.action == "runtime.preparation.started"]
+    prep_ends = [row for row in traces if row.action == "runtime.preparation.settled"]
+    if len(prep_starts) != len(prep_ends) or len(prep_starts) > 1:
+        raise CustodyDenied("unreconciled_preparation")
+    for start, end in zip(prep_starts, prep_ends, strict=True):
+        operation = uuid5(binding.run_id, "prepare")
+        hold = next((row for row in settled.values() if row.operation_id == operation), None)
+        if (
+            hold is None
+            or hold.id in accounted
+            or start.details.get("operation_id") != str(operation)
+            or end.details.get("operation_id") != str(operation)
+            or start.details.get("reservation_id") != str(hold.id)
+            or end.details.get("reservation_id") != str(hold.id)
+            or str(hold.claim_id) != start.details.get("claim_id")
+            or str(hold.claim_id) != end.details.get("claim_id")
+            or hold.action_digest != start.details.get("action_digest")
+            or hold.evidence_digest != end.details.get("evidence_digest")
+            or end.details.get("baseline_digest") != baseline_digest
+            or start.outcome != "started"
+            or end.outcome != "settled"
+            or start.reason_code is not None
+            or end.reason_code is not None
+        ):
+            raise CustodyDenied("unreconciled_preparation")
+        accounted.add(hold.id)
     if (
         starts.keys() != ends.keys()
         or None in starts
