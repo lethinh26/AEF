@@ -1,10 +1,14 @@
 "use client";
 
 import { useState, type FormEvent, type ReactNode } from "react";
-import type { GoalSpec, Guardrail } from "./goal-api";
+import type { GoalSpec, Guardrail, GuardrailComparison } from "./goal-api";
 
 type MetricDraft = { key: number; id: string; sli: string; target: string; window: string; source: string; samples: string };
-type GuardrailDraft = { key: number; id: string; expression: string };
+type GuardrailDraft = { key: number; kind: "metric_threshold" | "description"; id: string; expression: string; metric_id: string; comparison: GuardrailComparison; threshold: string };
+
+function newGuardrail(key: number): GuardrailDraft {
+  return { key, kind: "metric_threshold", id: "", expression: "", metric_id: "", comparison: "gte", threshold: "" };
+}
 
 function field(label: string, children: ReactNode, hint?: string) {
   return <label className="goal-field"><span>{label}</span>{children}{hint && <small>{hint}</small>}</label>;
@@ -24,9 +28,12 @@ function initialMetrics(spec?: GoalSpec): MetricDraft[] {
 }
 
 function initialGuardrails(spec?: GoalSpec): GuardrailDraft[] {
-  return spec?.guardrails.map((rail, key) => typeof rail === "string"
-    ? { key, id: "", expression: rail } : { key, id: rail.id, expression: rail.expression }) ??
-    [{ key: 0, id: "", expression: "" }];
+  return spec?.guardrails.map((rail, key) => {
+    const draft = newGuardrail(key);
+    if (typeof rail === "string") return { ...draft, kind: "description", expression: rail };
+    if ("kind" in rail) return { ...draft, id: rail.id, metric_id: rail.metric_id, comparison: rail.comparison, threshold: String(rail.threshold) };
+    return { ...draft, kind: "description", id: rail.id, expression: rail.expression };
+  }) ?? [newGuardrail(0)];
 }
 
 export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked }: {
@@ -56,8 +63,8 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
   function patchMetric(key: number, property: keyof Omit<MetricDraft, "key">, value: string) {
     setMetrics((previous) => previous.map((metric) => metric.key === key ? { ...metric, [property]: value } : metric));
   }
-  function patchGuard(key: number, property: keyof Omit<GuardrailDraft, "key">, value: string) {
-    setGuards((previous) => previous.map((guard) => guard.key === key ? { ...guard, [property]: value } : guard));
+  function patchGuard(key: number, update: Partial<Omit<GuardrailDraft, "key">>) {
+    setGuards((previous) => previous.map((guard) => guard.key === key ? { ...guard, ...update } : guard));
   }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -70,7 +77,7 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
     const numberValues = [monthly, mission, stale, review, ...metrics.flatMap((metric) => [metric.target, metric.samples])];
     if (!objective.trim() || !assetScope.length || !stopConditions.length ||
         metrics.some((m) => !m.id.trim() || !m.sli.trim() || !m.source.trim() || !m.window.trim()) ||
-        guards.some((g) => !g.expression.trim()) ||
+        guards.some((g) => g.kind === "description" ? !g.expression.trim() : !g.id.trim() || !g.threshold.trim() || !Number.isFinite(Number(g.threshold)) || !measureIds.includes(g.metric_id.trim())) ||
         numberValues.some((value) => !value.trim() || !Number.isFinite(Number(value)))) {
       setValidation("Complete all required charter fields and enter finite numeric values.");
       return;
@@ -91,8 +98,16 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
       setValidation("GitHub Actions success rate uses a 1d, 7d, 14d or 30d window and a target from 0 to 1.");
       return;
     }
-    const guardrails: Guardrail[] = guards.map((g) => g.id.trim()
-      ? { id: g.id.trim(), expression: g.expression.trim() } : g.expression.trim());
+    const guardIds = guards.map(g => g.id.trim()).filter(Boolean);
+    if (guards.some(g => g.kind === "metric_threshold" && (guardIds.filter(id => id === g.id.trim()).length !== 1 ||
+        (metrics.some(m => m.id.trim() === g.metric_id.trim() && m.source.trim() === "github://actions/run-success-rate") &&
+          (Number(g.threshold) < 0 || Number(g.threshold) > 1))))) {
+      setValidation("Metric guardrails need unique IDs and CI thresholds between 0 and 1.");
+      return;
+    }
+    const guardrails: Guardrail[] = guards.map((g) => g.kind === "metric_threshold"
+      ? { kind: g.kind, id: g.id.trim(), metric_id: g.metric_id.trim(), comparison: g.comparison, threshold: Number(g.threshold) }
+      : g.id.trim() ? { id: g.id.trim(), expression: g.expression.trim() } : g.expression.trim());
     await onSave({
       objective: objective.trim(), asset_scope: assetScope, horizon,
       measures: metrics.map((m) => ({ id: m.id.trim(), sli: m.sli.trim(), target: Number(m.target),
@@ -145,12 +160,19 @@ export function GoalEditor({ mode, spec, busy, onSave, onCancel, error, blocked 
           </div>
           <div className="goal-form-section">
             <div className="goal-subheading"><h3>Guardrails & stop conditions</h3><button type="button" className="secondary-action" disabled={guards.length >= 100} onClick={() => {
-              setGuards([...guards, { key: nextKey, id: "", expression: "" }]); setNextKey(nextKey + 1);
+              setGuards([...guards, newGuardrail(nextKey)]); setNextKey(nextKey + 1);
             }}>+ Add guardrail</button></div>
+            <p className="goal-muted">Metric thresholds use the declared measurement&apos;s source, window and minimum sample count. Descriptions are retained but never evaluated as policy.</p>
+            {profile === "branch_only" && guards.some(g => g.kind === "description") && <p className="goal-warning" role="status">Unverified descriptive safeguards block activation and write eligibility. Replace them with owner-approved measurable thresholds before enabling writes.</p>}
             {guards.map((guard, index) => <fieldset className="goal-nested-fields" key={guard.key}>
               <legend>Guardrail {index + 1}</legend>
-              {field("Guardrail ID (optional)", <input pattern={metricPattern} value={guard.id} onChange={(e) => patchGuard(guard.key, "id", e.target.value)} />)}
-              {field("Expression", <input required maxLength={1024} value={guard.expression} onChange={(e) => patchGuard(guard.key, "expression", e.target.value)} />)}
+              {field("Evaluation", <select value={guard.kind} onChange={e => patchGuard(guard.key, { kind: e.target.value as GuardrailDraft["kind"] })}><option value="metric_threshold">Metric threshold</option><option value="description">Description (unverified)</option></select>)}
+              {field(guard.kind === "metric_threshold" ? "Guardrail ID" : "Guardrail ID (optional)", <input required={guard.kind === "metric_threshold"} pattern={metricPattern} value={guard.id} onChange={e => patchGuard(guard.key, { id: e.target.value })} />)}
+              {guard.kind === "metric_threshold" ? <div className="goal-form-grid">
+                {field("Metric", <select required value={guard.metric_id} onChange={e => patchGuard(guard.key, { metric_id: e.target.value })}><option value="">Select a metric</option>{guard.metric_id && !metrics.some(m => m.id.trim() === guard.metric_id) && <option value={guard.metric_id}>{guard.metric_id} (missing)</option>}{metrics.filter(m => m.id.trim()).map(m => <option key={m.key} value={m.id.trim()}>{m.id.trim()}</option>)}</select>)}
+                {field("Comparison", <select value={guard.comparison} onChange={e => patchGuard(guard.key, { comparison: e.target.value as GuardrailComparison })}><option value="gte">At least (≥)</option><option value="lte">At most (≤)</option><option value="eq">Equal to</option></select>)}
+                {field("Threshold", <input required type="number" step="any" value={guard.threshold} onChange={e => patchGuard(guard.key, { threshold: e.target.value })} />)}
+              </div> : field("Description", <input required maxLength={1024} value={guard.expression} onChange={e => patchGuard(guard.key, { expression: e.target.value })} />)}
               {guards.length > 1 && <button type="button" className="goal-text-button" onClick={() => setGuards(guards.filter((g) => g.key !== guard.key))}>Remove guardrail {index + 1}</button>}
             </fieldset>)}
             {field("Stop conditions", <textarea required rows={3} placeholder="One condition per line" value={stops} onChange={(e) => setStops(e.target.value)} />)}

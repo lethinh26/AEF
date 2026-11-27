@@ -45,7 +45,15 @@ async def test_goal_owner_version_measurement_and_audit_contract():
                 "minimum_samples": 10,
             }
         ],
-        "guardrails": ["no duplicates"],
+        "guardrails": [
+            {
+                "kind": "metric_threshold",
+                "id": "availability_floor",
+                "metric_id": "availability",
+                "comparison": "gte",
+                "threshold": 0.85,
+            }
+        ],
         "autonomy_profile": "branch_only",
         "spending": {"budget_usd_per_month": 100, "per_mission_usd": 10},
         "stop_conditions": ["source_stale", "owner_revoked"],

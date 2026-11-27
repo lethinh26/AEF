@@ -196,12 +196,12 @@ export function GoalDetail({ goal, etag, busy, blocked, error, mutate, onRefresh
         {available.map((action) => <button key={action} type="button"
           className={action === "activate" || action === "validate" ? "primary-action" : "secondary-action"}
           disabled={actionDisabled || (action === "activate" && !health.healthy)}
-          title={action === "activate" && !health.healthy ? "Fresh evidence and current owner review required" : undefined}
+          title={action === "activate" && !health.healthy ? "Fresh evidence, applicable guardrails and current owner review required" : undefined}
           onClick={() => ["suspend", "close"].includes(action) ? setConfirm(action) : void runAction(action)}>
           {actionLabels[action]}
         </button>)}
       </div>
-      {available.includes("activate") && !health.healthy && <p className="goal-muted">Activation requires current source-backed measurements, authorized scope and a current charter review.</p>}
+      {available.includes("activate") && !health.healthy && <p className="goal-muted">Activation requires current source-backed measurements, satisfied applicable guardrails, authorized scope and a current charter review.</p>}
       {confirm && <div className="goal-confirm" role="group" aria-label={`Confirm ${confirm}`}>
         <div><strong>{actionLabels[confirm]}?</strong><p>{confirm === "close" ? "This archives the current goal. Reopening requires a new charter version." : "This changes the lifecycle to suspended and blocks the goal health gate."}</p></div>
         <button type="button" className="secondary-action" disabled={busy} onClick={() => setConfirm(null)}>Cancel</button>
@@ -213,7 +213,14 @@ export function GoalDetail({ goal, etag, busy, blocked, error, mutate, onRefresh
       <div className="goal-panel-header"><div><span className="section-kicker">BOUNDARIES</span><h2>Scope & safeguards</h2></div></div>
       <div className="goal-boundaries">
         <div><h3>Authorized scope</h3><ul>{goal.spec.asset_scope.map((asset) => <li key={asset}><code>{asset}</code></li>)}</ul></div>
-        <div><h3>Guardrails</h3><ul>{goal.spec.guardrails.map((rail, i) => <li key={i}>{typeof rail === "string" ? rail : <><strong>{rail.id}: </strong>{rail.expression}</>}</li>)}</ul></div>
+        <div><h3>Guardrails</h3><ul>{goal.spec.guardrails.map((rail, i) => {
+          const evaluation = health.guardrails?.find(item => item.index === i);
+          return <li key={i}>
+            {typeof rail === "string" ? rail : <><strong>{rail.id}: </strong>{"kind" in rail ? `${rail.metric_id} ${{ gte: "≥", lte: "≤", eq: "=" }[rail.comparison]} ${rail.threshold}` : rail.expression}</>}
+            <p className="goal-muted"><strong>{evaluation?.status ?? "unavailable"}</strong>{evaluation?.value != null ? ` · observed ${evaluation.value}` : ""}{evaluation?.reason ? ` · ${evaluation.reason.replaceAll("_", " ")}` : ""}</p>
+            {evaluation?.measured_at && <p className="goal-muted">{formatTime(evaluation.measured_at)} · {evaluation.sample_count ?? 0} samples</p>}
+          </li>;
+        })}</ul></div>
         <div><h3>Stop conditions</h3><ul>{goal.spec.stop_conditions.map((stop, i) => <li key={i}>{stop}</li>)}</ul><p className="goal-muted">Impact threshold: {goal.spec.escalation.impact_threshold}</p></div>
       </div>
     </section>

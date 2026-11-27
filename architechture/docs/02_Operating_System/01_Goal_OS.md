@@ -113,3 +113,22 @@ Không biến một goal thành một prompt vô hạn. Loop theo chu kỳ:
 Một goal không được ACTIVE nếu thiếu owner, scope, ít nhất một metric/observable criterion hoặc policy mode. Khi metric bị stale, không mission write-side mới. Khi owner revoke, tất cả tool credentials liên quan bị thu hồi, mission được đưa vào trạng thái an toàn.
 
 Regression: the connector, CI metric projection, PostgreSQL/S3 pipeline and Goal OS suites passed 73 tests with explicit disposable database and loopback S3 endpoints (`AEO_TEST_DATABASE_URL`, `AEO_TEST_S3_ENDPOINT`). Frontend typecheck, lint and production build passed. The integration test is `apps/worker/tests/test_ci_goal_pipeline_integration.py`; the GitHub response is synthetic, while artifact PUT/GET and PostgreSQL persistence are real.
+
+**Machine-evaluable guardrail slice:** a versioned charter now accepts
+`{kind: metric_threshold, id: ci_floor, metric_id: ci_success, comparison: gte, threshold: 0.95}`.
+The metric ID must reference a declared measurement (including a separately
+declared counter-metric). Comparisons are finite numeric `gte`, `lte` or `eq`
+only; no free-form expression is executed. The same source, window, charter
+version, minimum sample count, freshness and current CI provenance checks apply.
+A threshold breach degrades an active goal, records the evaluated guardrail in
+audit/outbox, and blocks current/new write authority. Objective target attainment
+is distinct from satisfying a safety threshold. Historical descriptive entries
+retain their original representation, but are explicitly unverified and block
+branch-only activation/write eligibility until an owner publishes a new measurable
+charter. Read-only goals can retain descriptions for observation. Existing persisted
+charters are not automatically rewritten. The illustrative baseline-relative
+expression above is not interpreted; baseline-based/cross-goal rules, additional
+trusted collectors, physical process stop and browser deployment acceptance remain open.
+The 49-test domain/authority/Goal API/CI pipeline suite passed, including an
+actual PostgreSQL test of a fresh threshold breach fencing a previously claimed
+permit and refusing an unclaimed permit without refunding the started hold.

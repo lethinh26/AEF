@@ -59,8 +59,20 @@ class GoalMeasure(Contract):
 
 
 class Guardrail(Contract):
+    """Historical descriptive safeguard; not machine-verifiable evidence."""
+
     id: MetricKey
     expression: NonBlank
+
+
+class MetricGuardrail(Contract):
+    """A finite threshold on a measurement declared by the same charter."""
+
+    kind: Literal["metric_threshold"]
+    id: MetricKey
+    metric_id: MetricKey
+    comparison: Literal["gte", "lte", "eq"]
+    threshold: FiniteNumber
 
 
 class GoalSpending(Contract):
@@ -90,7 +102,9 @@ class GoalSpec(Contract):
     asset_scope: tuple[NonBlank, ...] = Field(min_length=1, max_length=100)
     horizon: date
     measures: tuple[GoalMeasure, ...] = Field(min_length=1, max_length=100)
-    guardrails: tuple[Guardrail | NonBlank, ...] = Field(min_length=1, max_length=100)
+    guardrails: tuple[MetricGuardrail | Guardrail | NonBlank, ...] = Field(
+        min_length=1, max_length=100
+    )
     autonomy_profile: Literal["read_only", "branch_only"]
     spending: GoalSpending
     escalation: GoalEscalation = Field(default_factory=GoalEscalation)
@@ -104,6 +118,17 @@ class GoalSpec(Contract):
         keys = [measure.id for measure in self.measures]
         if len(set(keys)) != len(keys):
             raise ValueError("Measurement IDs must be unique")
+        measures = {measure.id: measure for measure in self.measures}
+        guard_ids = [rail.id for rail in self.guardrails if not isinstance(rail, str)]
+        for rail in self.guardrails:
+            if isinstance(rail, MetricGuardrail):
+                if guard_ids.count(rail.id) != 1:
+                    raise ValueError("Metric guardrail IDs must be unique")
+                measure = measures.get(rail.metric_id)
+                if measure is None:
+                    raise ValueError("Guardrail must reference a declared measurement")
+                if measure.source == CI_SUCCESS_SOURCE and not 0 <= rail.threshold <= 1:
+                    raise ValueError("CI success rate guardrail requires a ratio from 0 to 1")
         if self.autonomy_profile == "branch_only" and self.spending.usd_per_mission <= 0:
             raise ValueError("Branch-only goals require a positive mission budget")
         return self
@@ -177,6 +202,19 @@ class MeasurementHealth(Contract):
     ]
 
 
+class GuardrailHealth(Contract):
+    index: NonnegativeCount
+    id: str | None = None
+    metric_id: str | None = None
+    comparison: Literal["gte", "lte", "eq"] | None = None
+    threshold: float | None = None
+    value: float | None = None
+    measured_at: AwareDatetime | None = None
+    sample_count: int | None = None
+    status: Literal["pass", "breached", "unavailable", "unverified"]
+    reason: str
+
+
 class GoalHealth(Contract):
     healthy: bool
     evaluated_at: AwareDatetime
@@ -187,6 +225,54 @@ class GoalHealth(Contract):
     review_due: bool
     horizon_expired: bool
     measurements: tuple[MeasurementHealth, ...]
+    guardrails: tuple[GuardrailHealth, ...]
+
+
+def evaluate_guardrails(
+    spec: GoalSpec, measurements: tuple[MeasurementHealth, ...]
+) -> tuple[GuardrailHealth, ...]:
+    """Use only the same validated health evidence; never interpret free text."""
+    by_metric = {item.metric_id: item for item in measurements}
+    results = []
+    for index, rail in enumerate(spec.guardrails):
+        if not isinstance(rail, MetricGuardrail):
+            results.append(
+                GuardrailHealth(
+                    index=index,
+                    id=rail.id if isinstance(rail, Guardrail) else None,
+                    status="unverified",
+                    reason="descriptive_guardrail",
+                )
+            )
+            continue
+        measurement = by_metric.get(rail.metric_id)
+        value = measurement.value if measurement and measurement.reason == "fresh" else None
+        if value is None:
+            status = "unavailable"
+            reason = measurement.reason if measurement else "measurement_missing"
+        else:
+            passed = {
+                "gte": value >= rail.threshold,
+                "lte": value <= rail.threshold,
+                "eq": value == rail.threshold,
+            }[rail.comparison]
+            status = "pass" if passed else "breached"
+            reason = "threshold_satisfied" if passed else "threshold_breached"
+        results.append(
+            GuardrailHealth(
+                index=index,
+                id=rail.id,
+                metric_id=rail.metric_id,
+                comparison=rail.comparison,
+                threshold=rail.threshold,
+                value=value,
+                measured_at=measurement.measured_at if measurement else None,
+                sample_count=measurement.sample_count if measurement else None,
+                status=status,
+                reason=reason,
+            )
+        )
+    return tuple(results)
 
 
 def evaluate_goal_health(
@@ -246,8 +332,19 @@ def evaluate_goal_health(
         or now - last_reviewed_at >= timedelta(days=spec.review_interval_days)
     )
     horizon_expired = spec.horizon < now.date()
-    healthy = not (review_due or horizon_expired) and all(
-        item.reason == "fresh" for item in results
+    guards = evaluate_guardrails(spec, tuple(results))
+    # Preserve observation-only use of historical descriptive safeguards, but
+    # require every safeguard to be measurable and satisfied for write goals.
+    # Unknown free text must not be treated as an authorization fact.
+    guards_healthy = all(
+        item.status == "pass"
+        or (item.status == "unverified" and spec.autonomy_profile == "read_only")
+        for item in guards
+    )
+    healthy = (
+        not (review_due or horizon_expired)
+        and all(item.reason == "fresh" for item in results)
+        and guards_healthy
     )
     return GoalHealth(
         healthy=healthy,
@@ -258,6 +355,7 @@ def evaluate_goal_health(
         review_due=review_due,
         horizon_expired=horizon_expired,
         measurements=tuple(results),
+        guardrails=guards,
     )
 
 
@@ -288,5 +386,7 @@ def next_lifecycle(current: GoalLifecycle, action: str, *, healthy: bool = False
     if target is None:
         raise ValueError(f"Cannot {action} a {current.value} goal")
     if action == "activate" and not healthy:
-        raise ValueError("Activation requires fresh measurements and a current charter review")
+        raise ValueError(
+            "Activation requires fresh measurements, verified guardrails and a current charter review"
+        )
     return target

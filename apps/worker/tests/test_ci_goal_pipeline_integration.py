@@ -161,7 +161,15 @@ async def test_github_poll_to_goal_measurement_uses_real_artifacts_and_rechecks_
                     }
                     for window in ("1d", "7d")
                 ),
-                guardrails=("Protect production",),
+                guardrails=(
+                    {
+                        "kind": "metric_threshold",
+                        "id": "ci_floor",
+                        "metric_id": "ci_1d",
+                        "comparison": "gte",
+                        "threshold": 0.6,
+                    },
+                ),
                 autonomy_profile="branch_only",
                 spending={"usd_per_month": 10, "usd_per_mission": 1},
                 stop_conditions=("source_stale",),

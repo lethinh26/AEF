@@ -21,6 +21,7 @@ from aeo_contracts.budgets import (
     BudgetUnits,
     ReservationStatus,
 )
+from aeo_contracts.goals import MeasurementSample
 from aeo_contracts.governance import (
     ActionKind,
     ActionRequest,
@@ -67,6 +68,7 @@ from aeo_platform.authority_models import (
 from aeo_platform.budget_models import BudgetAccount, BudgetReservation
 from aeo_platform.budgets import get_budget_reservation, provision_budget_account
 from aeo_platform.goal_models import GoalMeasurement
+from aeo_platform.goals import record_goal_measurement
 from aeo_platform.governance import GatewayAuthorizer
 from aeo_platform.models import AuditEvent, Goal, User
 from mission_test_fixtures import ARTIFACT, EVIDENCE, sample_checkpoint, sample_warrant
@@ -461,6 +463,56 @@ async def test_real_permit_budget_and_concurrent_single_claim(authority):
         )
         assert sum(event.action == "governance.action.intent" for event in events) == 1
         assert sum(event.action == "governance.action.outcome" for event in events) == 1
+
+
+async def test_fresh_guardrail_breach_fences_live_and_unclaimed_permits(authority):
+    await authority.executing()
+    gateway, store = authority.gateway()
+    request = authority.request()
+    permit = (await gateway.authorize(request)).permit
+    assert permit is not None
+    assert await gateway.claim_for_execution(request, permit)
+    assert await store.execution_current(permit)
+    other_gateway, _ = authority.gateway()
+    other = (await other_gateway.authorize(request)).permit
+    assert other is not None
+    # Fresh telemetry, but below the independently declared charter floor.
+    async with authority.ledger.sessions.begin() as session:
+        now = await database_clock(session)
+        view = await record_goal_measurement(
+            session,
+            authority.tenant,
+            authority.ledger.goal,
+            MeasurementSample(
+                metric_id="ci_rate",
+                goal_version=1,
+                source="fixture",
+                window="7d",
+                measured_at=now,
+                value=0.4,
+                sample_count=3,
+            ),
+            now=now,
+        )
+        assert view["health"]["measurements"][0]["reason"] == "fresh"
+        assert view["health"]["guardrails"][0]["status"] == "breached"
+        assert view["status"]["lifecycle"] == "degraded"
+        assert not view["health"]["write_eligible"]
+    assert not await store.execution_current(permit)
+    assert not await other_gateway.claim_for_execution(request, other)
+    fresh_gateway, _ = authority.gateway()
+    assert not (await fresh_gateway.authorize(request)).permit
+    assert (await authority.hold(permit))[1].status is ReservationStatus.STARTED
+    async with authority.ledger.sessions() as session:
+        audit = await session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.tenant_id == authority.tenant,
+                AuditEvent.action == "goal.degraded",
+                AuditEvent.reason_code == "guardrail_breached",
+            )
+        )
+        assert audit is not None
+        assert audit.details["guardrails"][0]["value"] == 0.4
 
 
 async def test_missing_runtime_facts_wrong_identity_protected_path_and_quota(authority):

@@ -50,11 +50,50 @@ membership are checked for scope, and stale or insufficient measurements do
 not establish write eligibility. Evidence and audit are accessible through
 `GET /v1/goals/{id}/evidence` with owner checks.
 
+### Measurable guardrails and charter compatibility
+
+The charter editor and API support metric guardrails with this JSON shape:
+
+```json
+{
+  "kind": "metric_threshold",
+  "id": "ci_floor",
+  "metric_id": "ci_success",
+  "comparison": "gte",
+  "threshold": 0.95
+}
+```
+
+Define `ci_success` in the same charter's measurements. Its trusted source,
+window, freshness, sample minimum and current charter version determine the
+guardrail evidence. For CI success-rate, the threshold must lie within [0, 1].
+The health response explains each guardrail as pass, breached, unavailable or
+unverified, without exposing a stale value as valid evidence. A fresh value
+below the objective target need not be a safety breach; the owner sets a
+separate guardrail threshold.
+
+Existing strings and `{id, expression}` descriptions remain readable and
+round-trip without an automatic data rewrite. They are not executable policy
+and cannot satisfy a branch-only goal's activation or write health gate.
+Before granting write-side authority, the owner must replace unverified
+descriptions with approved measurable guardrails, publish a new charter version
+and establish fresh evidence for that version. Read-only observation does not
+require proof of descriptive safeguards. Existing branch-only goals with
+unverified descriptions fail closed on health recheck and degrade on evaluation.
+The gateway also fences active permits when a goal becomes unhealthy; this is
+not proof of physical worker termination or external credential revocation.
+
+The supported threshold operators are `gte`, `lte`, and exact numeric `eq`.
+No arbitrary code, baseline expressions, statistical confidence or arbitrary
+new collector is introduced. Do not encode an invented threshold solely to
+make a goal eligible.
+
 The trusted service interfaces `record_goal_measurement` and `refresh_goal`
 are not public measurement submission endpoints. Goal health is a necessary
 condition for future policy decisions, not authorization for an external side
-effect. Trusted collector integration, scheduled refresh, review notification,
-approval workflow and browser SSO remain separate acceptance items.
+effect. The CI collector and scheduled refresh are implemented for the supported
+GitHub Actions source. Other telemetry, review notification, physical stop
+evidence and browser SSO remain separate acceptance items.
 
 ## Regression evidence
 

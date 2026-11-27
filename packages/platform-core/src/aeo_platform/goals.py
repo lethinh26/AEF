@@ -201,6 +201,7 @@ async def _record_change(
     now: datetime,
     reason: str | None = None,
     evidence: dict[str, Any] | None = None,
+    guardrails: list[dict[str, Any]] | None = None,
 ) -> None:
     # Row revision is distinct from the immutable charter version, so lifecycle
     # events never collide with a charter edit in the transactional outbox.
@@ -213,6 +214,8 @@ async def _record_change(
         payload["reason_code"] = reason
     if evidence is not None:
         payload["measurement"] = evidence
+    if guardrails is not None:
+        payload["guardrails"] = guardrails
     correlation_id = uuid4()
     session.add(
         AuditEvent(
@@ -516,10 +519,22 @@ async def _refresh_locked(
             reason = "goal_horizon_expired"
         elif health.review_due:
             reason = "goal_review_due"
+        elif any(item.status == "breached" for item in health.guardrails):
+            reason = "guardrail_breached"
+        elif spec.autonomy_profile == "branch_only" and any(
+            item.status == "unverified" for item in health.guardrails
+        ):
+            reason = "guardrail_unverified"
         else:
             reason = "measurement_unavailable"
         await _record_change(
-            session, goal, action="goal.degraded", actor=actor, now=now, reason=reason
+            session,
+            goal,
+            action="goal.degraded",
+            actor=actor,
+            now=now,
+            reason=reason,
+            guardrails=[item.model_dump(mode="json") for item in health.guardrails],
         )
     return await _view(session, goal, spec, now=now)
 

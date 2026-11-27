@@ -35,7 +35,15 @@ def spec_data():
                 "minimum_samples": 100,
             }
         ],
-        "guardrails": ["no duplicate orders"],
+        "guardrails": [
+            {
+                "kind": "metric_threshold",
+                "id": "availability_floor",
+                "metric_id": "availability",
+                "comparison": "gte",
+                "threshold": 0.995,
+            }
+        ],
         "autonomy_profile": "branch_only",
         "spending": {"budget_usd_per_month": 100, "per_mission_usd": 10},
         "stop_conditions": ["owner_revoked", "source_stale"],
@@ -127,6 +135,8 @@ def test_unusable_measurements_do_not_authorize_writes(samples, reason):
     assert not result.write_eligible
     assert result.measurements[0].reason == reason
     assert result.measurements[0].value is None
+    assert result.guardrails[0].status == "unavailable"
+    assert result.guardrails[0].value is None
 
 
 def test_fresh_measurement_below_target_is_evidence_not_automatic_success():
@@ -141,6 +151,83 @@ def test_fresh_measurement_below_target_is_evidence_not_automatic_success():
     assert result.healthy and result.write_eligible
     assert result.measurements[0].value == 0.998
     assert result.measurements[0].target == 0.999
+    assert result.guardrails[0].status == "pass"
+
+
+@pytest.mark.parametrize(
+    "comparison,threshold,value,expected",
+    [
+        ("gte", 0.995, 0.995, "pass"),
+        ("gte", 0.995, 0.99, "breached"),
+        ("lte", 0.01, 0.01, "pass"),
+        ("lte", 0.01, 0.02, "breached"),
+        ("eq", 0.0, 0.0, "pass"),
+        ("eq", 0.0, 0.001, "breached"),
+    ],
+)
+def test_metric_guardrail_thresholds(comparison, threshold, value, expected):
+    data = spec_data()
+    data["guardrails"][0].update(comparison=comparison, threshold=threshold)
+    health = evaluate_goal_health(
+        GoalSpec.model_validate(data),
+        [sample(value=value)],
+        goal_version=1,
+        lifecycle=GoalLifecycle.ACTIVE,
+        last_reviewed_at=NOW,
+        now=NOW,
+    )
+    assert health.guardrails[0].status == expected
+    assert health.write_eligible is (expected == "pass")
+    assert health.healthy is (expected == "pass")
+
+
+@pytest.mark.parametrize("legacy", ["no duplicates", {"id": "rule", "expression": "no duplicates"}])
+def test_legacy_guardrail_round_trip_and_fail_closed_write(legacy):
+    data = spec_data()
+    data["guardrails"].append(legacy)
+    spec = GoalSpec.model_validate(data)
+    assert spec.model_dump(mode="json")["guardrails"] == data["guardrails"]
+    for profile in ("branch_only", "read_only"):
+        health = evaluate_goal_health(
+            spec.model_copy(update={"autonomy_profile": profile}),
+            [sample()],
+            goal_version=1,
+            lifecycle=GoalLifecycle.ACTIVE,
+            last_reviewed_at=NOW,
+            now=NOW,
+        )
+        assert health.guardrails[1].status == "unverified"
+        assert not health.write_eligible
+        assert health.healthy is (profile == "read_only")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"metric_id": "unknown"},
+        {"comparison": "execute"},
+        {"threshold": float("nan")},
+        {"threshold": True},
+        {"expression": "unsafe"},
+    ],
+)
+def test_invalid_metric_guardrail_rejected(change):
+    data = spec_data()
+    data["guardrails"][0].update(change)
+    with pytest.raises(ValidationError):
+        GoalSpec.model_validate(data)
+
+
+def test_metric_guardrail_duplicate_id_and_ci_ratio():
+    data = spec_data()
+    data["guardrails"].append(dict(data["guardrails"][0]))
+    with pytest.raises(ValidationError):
+        GoalSpec.model_validate(data)
+    data["guardrails"].pop()
+    data["measures"][0].update(source="github://actions/run-success-rate", window="7d")
+    data["guardrails"][0]["threshold"] = 2.0
+    with pytest.raises(ValidationError):
+        GoalSpec.model_validate(data)
 
 
 def test_review_overdue_and_read_only_and_suspended_block_write():

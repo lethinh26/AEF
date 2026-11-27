@@ -40,7 +40,15 @@ async def test_mission_proposal_owner_replay_and_revocation():
                 "min_sample_size": 1,
             },
         ),
-        guardrails=("Protect production",),
+        guardrails=(
+            {
+                "kind": "metric_threshold",
+                "id": "ci_floor",
+                "metric_id": "ci_rate",
+                "comparison": "gte",
+                "threshold": 0.5,
+            },
+        ),
         autonomy_profile="branch_only",
         spending={"usd_per_month": 5.0, "usd_per_mission": 1.0},
         stop_conditions=("Stop when blocked",),

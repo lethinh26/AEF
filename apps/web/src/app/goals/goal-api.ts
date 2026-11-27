@@ -1,7 +1,15 @@
 export type Lifecycle = "draft" | "validating" | "active" | "degraded" | "suspended" | "closed";
 export type GoalAction = "validate" | "activate" | "suspend" | "close" | "review" | "evaluate";
 export type Measure = { id: string; sli: string; target: number; window: string; source: string; min_sample_size: number };
-export type Guardrail = string | { id: string; expression: string };
+export type GuardrailComparison = "gte" | "lte" | "eq";
+export type MetricGuardrail = { kind: "metric_threshold"; id: string; metric_id: string; comparison: GuardrailComparison; threshold: number };
+export type Guardrail = string | { id: string; expression: string } | MetricGuardrail;
+export type GuardrailHealth = {
+  index: number; id: string | null; metric_id: string | null;
+  comparison: GuardrailComparison | null; threshold: number | null;
+  value: number | null; measured_at: string | null; sample_count: number | null;
+  status: "pass" | "breached" | "unavailable" | "unverified"; reason: string;
+};
 export type GoalSpec = {
   objective: string;
   asset_scope: string[];
@@ -39,6 +47,7 @@ export type Goal = {
     review_due: boolean;
     horizon_expired: boolean;
     measurements: Measurement[];
+    guardrails: GuardrailHealth[];
   };
 };
 export type GoalEvidence = {
