@@ -476,6 +476,7 @@ class Finding(Base):
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     severity: Mapped[str] = mapped_column(String(24), nullable=False)
     confidence: Mapped[float] = mapped_column(Numeric(5, 4), nullable=False)
+    assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON_DOCUMENT)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -488,6 +489,7 @@ class Opportunity(Base):
     __tablename__ = "opportunities"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
+        CheckConstraint("row_version > 0", name="ck_opportunities_row_version_positive"),
         Index("ix_opportunities_tenant_status", "tenant_id", "status"),
         ForeignKeyConstraint(
             ["tenant_id", "goal_id"], ["planning.goals.tenant_id", "planning.goals.id"]
@@ -505,6 +507,8 @@ class Opportunity(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
     score: Mapped[float | None] = mapped_column(Numeric(8, 4))
     risk_class: Mapped[str | None] = mapped_column(String(24))
+    assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON_DOCUMENT)
+    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

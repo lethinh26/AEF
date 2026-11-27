@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
+from aeo_contracts.discovery import OpportunityAssessment
 from aeo_contracts.events import EventEnvelope
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
 from aeo_platform.db import get_session
@@ -107,6 +108,7 @@ async def list_opportunities(
                     "external_url": observation.external_url,
                     "finding_title": finding.title if finding else None,
                     "finding_severity": finding.severity if finding else None,
+                    "finding_assessment": finding.assessment if finding else None,
                 }
             )
 
@@ -120,6 +122,8 @@ async def list_opportunities(
                 "status": opportunity.status,
                 "score": float(opportunity.score) if opportunity.score is not None else None,
                 "risk_class": opportunity.risk_class,
+                "assessment": opportunity.assessment,
+                "row_version": opportunity.row_version,
                 "created_at": opportunity.created_at,
                 "updated_at": opportunity.updated_at,
                 "evidence_count": count,
@@ -186,7 +190,9 @@ async def recompute_opportunities(
             "skipped_no_observations": skipped_no_observations,
             "job_ids": [str(job_id) for job_id in queued],
         }
-        complete_idempotency(record, response_status=status.HTTP_202_ACCEPTED, response_body=response)
+        complete_idempotency(
+            record, response_status=status.HTTP_202_ACCEPTED, response_body=response
+        )
         await append_event(
             session,
             EventEnvelope(
@@ -253,7 +259,12 @@ async def triage_opportunity(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Opportunity cannot be triaged from status '{opportunity.status}'",
             )
+        if opportunity.assessment and OpportunityAssessment.model_validate(
+            opportunity.assessment
+        ).expiry <= datetime.now(UTC):
+            raise HTTPException(status_code=409, detail="Opportunity assessment has expired")
         opportunity.status = status_by_action[request.action]
+        opportunity.row_version += 1
         opportunity.updated_at = func.now()
         session.add(
             AuditEvent(
@@ -274,11 +285,13 @@ async def triage_opportunity(
             session,
             EventEnvelope(
                 event_id=uuid4(),
-                event_type="opportunity.deferred" if request.action == "defer" else "opportunity.triaged",
+                event_type="opportunity.deferred"
+                if request.action == "defer"
+                else "opportunity.triaged",
                 event_version=1,
                 aggregate_type="opportunity",
                 aggregate_id=opportunity_id,
-                aggregate_version=1,
+                aggregate_version=opportunity.row_version,
                 tenant_id=LOCAL_ORGANIZATION_ID,
                 occurred_at=datetime.now(UTC),
                 observed_at=datetime.now(UTC),

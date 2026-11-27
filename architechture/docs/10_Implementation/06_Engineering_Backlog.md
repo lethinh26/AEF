@@ -16,6 +16,8 @@
 | `I-06` | Partial | Five direct repository metadata predicates with observation provenance; richer bitemporal verification/conflict model remains open |
 | `I-07` | Partial | Authenticated tenant and active asset ACL filters on observer reads and derived evidence, including aggregate counts. Full temporal world snapshot/index and data-class permissions remain open |
 | `O-01` | Implemented for V0 | Deterministic repeated-CI-failure candidate with linked observations and human triage |
+| `O-02`–`O-04` | Partial | Typed hypotheses, alternatives and disconfirming tests; structured read-only opportunity assessments, monotonic event versions, 3/2 failure hysteresis, expiry and 24-hour cooldown with new evidence. Goal alignment, maintenance suppression and post-mission cooldown remain open |
+| `O-06` | Partial | Discovery decisions record GATHER_EVIDENCE or DO_NOTHING, input digest, reason and review deadline in audit; full policy/portfolio decision records and owner review scheduling remain open |
 | `D-04` | Partial | Worker lease recovery and durable tenant/goal/mission budget reservations, one-use claim, expiry/recovery and settlement under PostgreSQL locking. Mission resource lease and scheduler integration remain open |
 | `D-01`, `M-04` | Partial | Typed eligibility/action policy and fail-closed gateway/permit protocol; persistent authorization adapter and actual connector PEPs remain open |
 | `S-01` | Partial | RFC 7662 access-token validation, issuer/subject binding, tenant membership, read ACLs and revocation checks; shared-deployment SSO provisioning and live provider/browser acceptance remain open |

@@ -113,6 +113,30 @@ async def test_analysis_expires_and_reopens_candidates_without_losing_triage_or_
                 )
             )
             assert evidence_count == 3
+            assert opportunity.row_version == 1
+            assert len(opportunity.assessment["evidence_refs"]) == 3
+            assert finding.assessment["confidence_band"] == "low"
+            assert len(finding.assessment["alternatives"]) >= 2
+            assert opportunity.assessment["goal_ids"] == []
+
+        await handle_github_opportunity_analysis({"source_connection_id": str(source_id)})
+        async with session_factory() as session:
+            opportunity = await session.get(Opportunity, opportunity_id)
+            assert opportunity.row_version == 1
+            decisions = list(
+                await session.scalars(
+                    select(AuditEvent)
+                    .where(
+                        AuditEvent.tenant_id == tenant_id,
+                        AuditEvent.action == "discovery.decided",
+                    )
+                    .order_by(AuditEvent.created_at)
+                )
+            )
+            assert [decision.details["selected_action"] for decision in decisions] == [
+                "GATHER_EVIDENCE",
+                "DO_NOTHING",
+            ]
 
         async with session_factory() as session:
             async with session.begin():
@@ -127,8 +151,25 @@ async def test_analysis_expires_and_reopens_candidates_without_losing_triage_or_
 
         async with session_factory() as session:
             opportunity = await session.get(Opportunity, opportunity_id)
+            assert opportunity.status == "proposed"  # Hysteresis: sustain at two.
+            assert opportunity.row_version == 2
+            assert len(opportunity.assessment["evidence_refs"]) == 2
+            async with session.begin_nested():
+                observation = await session.scalar(
+                    select(Observation).where(
+                        Observation.tenant_id == tenant_id, Observation.source_event_id == "run-1"
+                    )
+                )
+                observation.occurred_at = now - timedelta(days=8)
+            await session.commit()
+
+        await handle_github_opportunity_analysis({"source_connection_id": str(source_id)})
+
+        async with session_factory() as session:
+            opportunity = await session.get(Opportunity, opportunity_id)
             finding = await session.scalar(select(Finding).where(Finding.tenant_id == tenant_id))
             assert opportunity is not None and opportunity.status == "expired"
+            assert opportunity.row_version == 3
             assert finding is not None and finding.status == "expired"
             evidence_count = await session.scalar(
                 select(func.count(OpportunityEvidence.id)).where(
@@ -140,27 +181,59 @@ async def test_analysis_expires_and_reopens_candidates_without_losing_triage_or_
 
         async with session_factory() as session:
             async with session.begin():
-                observation = await session.scalar(
-                    select(Observation).where(
-                        Observation.tenant_id == tenant_id,
-                        Observation.source_event_id == "run-2",
+                observations = list(
+                    await session.scalars(
+                        select(Observation).where(Observation.tenant_id == tenant_id)
                     )
                 )
-                assert observation is not None
-                observation.occurred_at = now - timedelta(hours=2)
+                for observation in observations:
+                    observation.occurred_at = now - timedelta(hours=2)
+
+        await handle_github_opportunity_analysis({"source_connection_id": str(source_id)})
+
+        async with session_factory() as session:
+            opportunity = await session.get(Opportunity, opportunity_id)
+            assert opportunity.status == "expired"  # Old evidence cannot reopen.
+            opportunity.updated_at = now - timedelta(hours=25)
+            session.add(
+                Observation(
+                    id=uuid4(),
+                    tenant_id=tenant_id,
+                    asset_id=asset_id,
+                    source_key=source_key,
+                    source_event_id="new-run",
+                    event_type="github.workflow_run.observed",
+                    summary="Workflow Backend CI finished with failure on main",
+                    occurred_at=now - timedelta(minutes=1),
+                    observed_at=now,
+                )
+            )
+            await session.commit()
 
         await handle_github_opportunity_analysis({"source_connection_id": str(source_id)})
 
         async with session_factory() as session:
             opportunity = await session.get(Opportunity, opportunity_id)
             assert opportunity is not None and opportunity.status == "proposed"
+            assert opportunity.row_version == 4
             evidence_count = await session.scalar(
                 select(func.count(OpportunityEvidence.id)).where(
                     OpportunityEvidence.tenant_id == tenant_id,
                     OpportunityEvidence.opportunity_id == opportunity_id,
                 )
             )
-            assert evidence_count == 3
+            assert evidence_count == 4
+            versions = list(
+                await session.scalars(
+                    select(OutboxEvent.aggregate_version)
+                    .where(
+                        OutboxEvent.tenant_id == tenant_id,
+                        OutboxEvent.aggregate_id == opportunity_id,
+                    )
+                    .order_by(OutboxEvent.aggregate_version)
+                )
+            )
+            assert versions == [1, 2, 3, 4]
             opportunity.status = "accepted"
             await session.commit()
 
@@ -191,7 +264,5 @@ async def test_analysis_expires_and_reopens_candidates_without_losing_triage_or_
                     delete(SourceConnection).where(SourceConnection.tenant_id == tenant_id)
                 )
                 await session.execute(delete(Asset).where(Asset.tenant_id == tenant_id))
-                await session.execute(
-                    delete(Organization).where(Organization.id == tenant_id)
-                )
+                await session.execute(delete(Organization).where(Organization.id == tenant_id))
         await engine.dispose()

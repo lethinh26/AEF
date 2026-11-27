@@ -1,4 +1,5 @@
 import hashlib
+import json
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -6,9 +7,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import structlog
+from aeo_contracts.discovery import DiscoveryDecision, FindingAssessment, OpportunityAssessment
 from aeo_contracts.events import EventEnvelope
 from aeo_platform.db import get_session_factory
 from aeo_platform.models import (
+    Asset,
     AuditEvent,
     Finding,
     Observation,
@@ -25,6 +28,8 @@ from aeo_worker.leases import JobLease, assert_job_lease
 logger = structlog.get_logger(__name__)
 CI_FAILURE_WINDOW = timedelta(days=7)
 MINIMUM_REPEATED_FAILURES = 3
+SUSTAINED_FAILURES = 2
+REOPEN_COOLDOWN = timedelta(hours=24)
 
 
 @dataclass(frozen=True)
@@ -52,7 +57,14 @@ def build_ci_failure_clusters(
 ) -> list[CIFailureCluster]:
     grouped: dict[tuple[UUID, str], list[tuple[Observation, str]]] = defaultdict(list)
     seen_events: set[tuple[UUID, str, str]] = set()
-    for observation in observations:
+    for observation in sorted(
+        observations,
+        key=lambda item: (
+            getattr(item, "occurred_at", None) or datetime.min.replace(tzinfo=UTC),
+            str(getattr(item, "id", "")),
+        ),
+        reverse=True,
+    ):
         if observation.asset_id is None or not observation.summary:
             continue
         occurred_at = getattr(observation, "occurred_at", None)
@@ -70,20 +82,25 @@ def build_ci_failure_clusters(
             event_key = getattr(observation, "source_event_id", None) or str(observation.id)
             if isinstance(event_key, str) and event_key.startswith("workflow_run:"):
                 event_key = ":".join(event_key.split(":")[:3])
-            dedup_key = (observation.asset_id, workflow_name, event_key)
+            dedup_key = (observation.asset_id, workflow_name.casefold(), event_key)
             if dedup_key in seen_events:
                 continue
             seen_events.add(dedup_key)
-            grouped[(observation.asset_id, workflow_name)].append((observation, branch.strip()))
+            grouped[(observation.asset_id, workflow_name.casefold())].append(
+                (observation, branch.strip())
+            )
 
     clusters: list[CIFailureCluster] = []
-    for (asset_id, workflow_name), entries in grouped.items():
+    for (asset_id, _workflow_key), entries in grouped.items():
         if len(entries) < minimum_failures:
             continue
         clusters.append(
             CIFailureCluster(
                 asset_id=asset_id,
-                workflow_name=workflow_name,
+                workflow_name=entries[0][0]
+                .summary.partition(" finished with failure on ")[0]
+                .removeprefix("Workflow ")
+                .strip(),
                 branches=frozenset(branch for _, branch in entries),
                 observations=tuple(item for item, _ in entries),
             )
@@ -108,9 +125,7 @@ def _evidence_id(opportunity_id: UUID, observation_id: UUID) -> UUID:
     return uuid5(NAMESPACE_URL, f"aeo:opportunity-evidence:{opportunity_id}:{observation_id}")
 
 
-async def handle_github_opportunity_analysis(
-    payload: dict, lease: JobLease | None = None
-) -> None:
+async def handle_github_opportunity_analysis(payload: dict, lease: JobLease | None = None) -> None:
     source_id = UUID(payload["source_connection_id"])
     factory = get_session_factory()
     now = datetime.now(UTC)
@@ -120,24 +135,39 @@ async def handle_github_opportunity_analysis(
         async with session.begin():
             await assert_job_lease(session, lease)
             source = await session.scalar(
-                select(SourceConnection).where(SourceConnection.id == source_id)
+                select(SourceConnection).where(SourceConnection.id == source_id).with_for_update()
             )
             if source is None:
                 raise ValueError("GitHub source connection does not exist")
             tenant_id = source.tenant_id
+            # Serialize discovery for an asset even if it has multiple source connections.
+            await session.scalar(
+                select(Asset.id)
+                .where(Asset.tenant_id == tenant_id, Asset.id == source.asset_id)
+                .with_for_update()
+            )
             repository = source.external_id
-            observations = await session.scalars(
-                select(Observation).where(
-                    Observation.tenant_id == tenant_id,
-                    Observation.asset_id == source.asset_id,
-                    Observation.event_type == "github.workflow_run.observed",
-                    Observation.occurred_at >= window_start,
-                    Observation.summary.like("% finished with failure on %"),
+            observations = list(
+                await session.scalars(
+                    select(Observation).where(
+                        Observation.tenant_id == tenant_id,
+                        Observation.asset_id == source.asset_id,
+                        Observation.event_type == "github.workflow_run.observed",
+                        Observation.occurred_at >= window_start,
+                        Observation.occurred_at <= now,
+                        Observation.status == "accepted",
+                        Observation.summary.like("% finished with failure on %"),
+                    )
                 )
             )
             clusters = build_ci_failure_clusters(
-                observations, window_start=window_start, window_end=now
+                observations,
+                minimum_failures=SUSTAINED_FAILURES,
+                window_start=window_start,
+                window_end=now,
             )
+            changed_opportunities = []
+            expiry_reasons = {}
 
             active_fingerprints = {
                 _fingerprint(cluster.asset_id, cluster.workflow_name) for cluster in clusters
@@ -148,8 +178,80 @@ async def handle_github_opportunity_analysis(
                 branch_count = len(cluster.branches)
                 fingerprint = _fingerprint(cluster.asset_id, cluster.workflow_name)
                 finding_id = uuid5(NAMESPACE_URL, f"aeo:finding:{tenant_id}:{fingerprint}")
-                opportunity_id = uuid5(
-                    NAMESPACE_URL, f"aeo:opportunity:{tenant_id}:{fingerprint}"
+                opportunity_id = uuid5(NAMESPACE_URL, f"aeo:opportunity:{tenant_id}:{fingerprint}")
+                existing = await session.scalar(
+                    select(Opportunity)
+                    .where(
+                        Opportunity.tenant_id == tenant_id,
+                        Opportunity.id == opportunity_id,
+                    )
+                    .with_for_update()
+                )
+                if existing is not None and existing.status not in ("proposed", "expired"):
+                    continue
+                if count < MINIMUM_REPEATED_FAILURES and (
+                    existing is None or existing.status != "proposed"
+                ):
+                    continue
+                refs = tuple(
+                    sorted((observation.id for observation in cluster.observations), key=str)
+                )
+                previous = (
+                    OpportunityAssessment.model_validate(existing.assessment)
+                    if existing is not None and existing.assessment
+                    else None
+                )
+                if existing is not None and existing.status == "expired":
+                    if (
+                        now - existing.updated_at < REOPEN_COOLDOWN
+                        or not set(refs).difference(previous.evidence_refs if previous else ())
+                        or cluster.last_seen_at <= existing.updated_at
+                    ):
+                        continue
+                if existing is not None and existing.status == "proposed" and previous:
+                    if previous.expiry <= now:
+                        # Expiry is not silently renewed by a repeated scan.
+                        active_fingerprints.discard(fingerprint)
+                        expiry_reasons[fingerprint] = "assessment_expired"
+                        continue
+                    if refs == previous.evidence_refs:
+                        continue
+                finding_assessment = FindingAssessment(
+                    observation_ids=refs,
+                    hypothesis="Code regression may explain repeated workflow failures.",
+                    alternatives=("Flaky tests", "Dependency or runner instability"),
+                    confidence_band="low",
+                    disconfirming_tests=(
+                        "Compare failing and known-good runs on the same commit.",
+                        "Compare dependency locks and runner versions.",
+                    ),
+                )
+                assessment = OpportunityAssessment(
+                    finding_ids=(finding_id,),
+                    asset_scope=(cluster.asset_id,),
+                    expected_outcome="Collect enough evidence to distinguish competing causes.",
+                    negative_outcomes_to_watch=(
+                        "Unnecessary code changes",
+                        "Repeated false alerts",
+                    ),
+                    why_now=f"{count} distinct failed runs in the rolling seven-day window.",
+                    evidence_refs=refs,
+                    missing_evidence=(
+                        "Redacted job logs",
+                        "Test reports",
+                        "Known-good comparison run",
+                    ),
+                    assumptions=(
+                        "Failure metadata describes repetition, not causation.",
+                        "No confirmed goal alignment or authorized write action.",
+                    ),
+                    review_by=previous.review_by
+                    if previous and existing.status == "proposed"
+                    else now + timedelta(days=1),
+                    expiry=previous.expiry
+                    if previous and existing.status == "proposed"
+                    else now + timedelta(days=7),
+                    dedup_key=fingerprint,
                 )
                 severity = ci_failure_severity(count)
                 finding_title = f"Recurring CI failures: {cluster.workflow_name}"
@@ -183,6 +285,7 @@ async def handle_github_opportunity_analysis(
                         summary=finding_summary,
                         severity=severity,
                         confidence=0.65,
+                        assessment=finding_assessment.model_dump(mode="json"),
                         status="proposed",
                         first_seen_at=cluster.first_seen_at,
                         last_seen_at=cluster.last_seen_at,
@@ -194,6 +297,7 @@ async def handle_github_opportunity_analysis(
                             "summary": finding_summary,
                             "severity": severity,
                             "confidence": 0.65,
+                            "assessment": finding_assessment.model_dump(mode="json"),
                             "last_seen_at": cluster.last_seen_at,
                             "status": case(
                                 (Finding.status == "expired", "proposed"),
@@ -202,6 +306,7 @@ async def handle_github_opportunity_analysis(
                         },
                     )
                 )
+                row_version = 1 if existing is None else existing.row_version + 1
                 await session.execute(
                     insert(Opportunity)
                     .values(
@@ -212,6 +317,8 @@ async def handle_github_opportunity_analysis(
                         status="proposed",
                         score=score,
                         risk_class="R0",
+                        assessment=assessment.model_dump(mode="json"),
+                        row_version=row_version,
                     )
                     .on_conflict_do_update(
                         index_elements=["id"],
@@ -220,6 +327,8 @@ async def handle_github_opportunity_analysis(
                             "description": opportunity_description,
                             "score": score,
                             "updated_at": now,
+                            "assessment": assessment.model_dump(mode="json"),
+                            "row_version": row_version,
                             "status": case(
                                 (Opportunity.status == "expired", "proposed"),
                                 else_=Opportunity.status,
@@ -227,6 +336,7 @@ async def handle_github_opportunity_analysis(
                         },
                     )
                 )
+                changed_opportunities.append(opportunity_id)
 
                 evidence_rows = [
                     {
@@ -239,22 +349,23 @@ async def handle_github_opportunity_analysis(
                     for observation in cluster.observations
                 ]
                 await session.execute(
-                    insert(OpportunityEvidence).values(evidence_rows).on_conflict_do_nothing(
-                        index_elements=["id"]
-                    )
+                    insert(OpportunityEvidence)
+                    .values(evidence_rows)
+                    .on_conflict_do_nothing(index_elements=["id"])
                 )
                 await append_event(
                     session,
                     EventEnvelope(
-                        event_id=uuid5(
-                            NAMESPACE_URL,
-                            f"aeo:event:opportunity-proposed:{opportunity_id}:{cluster.last_seen_at.isoformat()}",
+                        event_id=uuid4(),
+                        event_type=(
+                            "opportunity.proposed"
+                            if existing is None or existing.status == "expired"
+                            else "opportunity.updated"
                         ),
-                        event_type="opportunity.proposed",
                         event_version=1,
                         aggregate_type="opportunity",
                         aggregate_id=opportunity_id,
-                        aggregate_version=1,
+                        aggregate_version=row_version,
                         tenant_id=tenant_id,
                         occurred_at=cluster.last_seen_at,
                         observed_at=now,
@@ -267,6 +378,7 @@ async def handle_github_opportunity_analysis(
                             "workflow": cluster.workflow_name,
                             "failed_runs": count,
                             "branches": branch_count,
+                            "assessment": assessment.model_dump(mode="json"),
                         },
                     ),
                 )
@@ -302,6 +414,9 @@ async def handle_github_opportunity_analysis(
             for finding in existing_findings:
                 if finding.fingerprint in active_fingerprints:
                     continue
+                expiry_reason = expiry_reasons.get(
+                    finding.fingerprint, "failure_threshold_no_longer_met_in_rolling_window"
+                )
                 if finding.status == "proposed":
                     finding.status = "expired"
 
@@ -316,11 +431,13 @@ async def handle_github_opportunity_analysis(
                         Opportunity.tenant_id == tenant_id,
                         OpportunityEvidence.finding_id == finding.id,
                     )
+                    .with_for_update(of=Opportunity)
                 )
-                for opportunity in related_opportunities:
+                for opportunity in related_opportunities.unique():
                     if opportunity.status != "proposed":
                         continue
                     opportunity.status = "expired"
+                    opportunity.row_version += 1
                     opportunity.updated_at = now
                     await append_event(
                         session,
@@ -330,7 +447,7 @@ async def handle_github_opportunity_analysis(
                             event_version=1,
                             aggregate_type="opportunity",
                             aggregate_id=opportunity.id,
-                            aggregate_version=1,
+                            aggregate_version=opportunity.row_version,
                             tenant_id=tenant_id,
                             occurred_at=now,
                             observed_at=now,
@@ -339,10 +456,11 @@ async def handle_github_opportunity_analysis(
                             payload={
                                 "finding_id": str(finding.id),
                                 "repository": repository,
-                                "reason": "failure_threshold_no_longer_met_in_rolling_window",
+                                "reason": expiry_reason,
                             },
                         ),
                     )
+
                     session.add(
                         AuditEvent(
                             id=uuid4(),
@@ -357,11 +475,42 @@ async def handle_github_opportunity_analysis(
                                 "repository": repository,
                                 "finding_type": "recurring_ci_failure",
                                 "fingerprint": finding.fingerprint,
-                                "reason": "failure_threshold_no_longer_met_in_rolling_window",
+                                "reason": expiry_reason,
                                 "window_days": 7,
                             },
                         )
                     )
+
+            input_ids = sorted(str(observation.id) for observation in observations)
+            decision = DiscoveryDecision(
+                source_id=source_id,
+                decided_at=now,
+                review_by=now + timedelta(days=1),
+                selected_action="GATHER_EVIDENCE" if changed_opportunities else "DO_NOTHING",
+                rationale=(
+                    "New or changed failure evidence merits read-only investigation."
+                    if changed_opportunities
+                    else "No newly eligible candidate; thresholds, review decisions and cooldown retained."
+                ),
+                input_observation_digest=hashlib.sha256(
+                    json.dumps(input_ids, separators=(",", ":")).encode()
+                ).hexdigest(),
+                observation_count=len(input_ids),
+                changed_opportunity_ids=tuple(changed_opportunities),
+            )
+            session.add(
+                AuditEvent(
+                    id=uuid4(),
+                    tenant_id=tenant_id,
+                    actor="service:opportunity-engine",
+                    action="discovery.decided",
+                    resource_type="source_connection",
+                    resource_id=str(source_id),
+                    outcome="success",
+                    correlation_id=source_id,
+                    details=decision.model_dump(mode="json"),
+                )
+            )
 
     logger.info(
         "github_opportunity_analysis_completed",
