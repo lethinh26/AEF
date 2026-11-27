@@ -7,6 +7,7 @@ from aeo_platform import (  # noqa: F401
     goal_models,
     identity_models,
     mission_models,
+    outcome_models,
     portfolio_models,
     provider_models,
 )
