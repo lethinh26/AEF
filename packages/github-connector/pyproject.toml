@@ -3,7 +3,7 @@ name = "aeo-github-connector"
 version = "0.1.0"
 description = "Read-only GitHub REST API connector for AEO ingestion."
 requires-python = ">=3.12,<3.14"
-dependencies = ["httpx>=0.28,<1"]
+dependencies = ["httpx>=0.29.0,<1"]
 
 [build-system]
 requires = ["hatchling>=1.33.0"]
