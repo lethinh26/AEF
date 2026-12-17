@@ -4,6 +4,8 @@ AEO is an engineering organization platform built around goals, evidence, decisi
 
 The canonical architecture and product specifications live in [`architechture/docs`](./architechture/docs/README.md). This repository is the new implementation built from those specifications.
 
+**[Cẩm nang AEO (Tiếng Việt)](./docs/site/guide.html)** — Open `docs/site/guide.html` locally in a browser for the V0 walkthrough, API reference and roadmap concepts. No running backend is required to read it.
+
 ## Current stage
 
 **V0 Shadow Brain — GitHub observer and first deterministic Opportunity Inbox.** The foundation includes a read-only GitHub connector, durable polling jobs, PostgreSQL observation metadata, S3-compatible evidence artifacts, Sources/Evidence views and a reproducible rule for repeated CI failures. The initial sources are `lethinh26/Clucky` and `lethinh26/Llms-System` (New-API). Clucky can sync anonymously; private New-API requires a dedicated fine-grained read-only token. See [`docs/runbooks/GITHUB_OBSERVER.md`](./docs/runbooks/GITHUB_OBSERVER.md).

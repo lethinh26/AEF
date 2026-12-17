@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Cẩm nang AEO bằng tiếng Việt: quan sát GitHub, đánh giá lỗi CI, cài đặt V0, tra cứu API và tìm hiểu thiết kế nhà máy phần mềm AEF.">
+  <title>Cẩm nang AEO · Shadow Brain</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=Geist+Mono:wght@500&amp;display=swap">
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body id="top">
+  <a class="skip" href="#start">Đến nội dung</a>
+  <header>
+    <a href="#top" aria-label="AEO — đầu cẩm nang"><strong>AEO</strong> Tài liệu</a>
+    <a href="https://github.com/lethinh26/AEF">Mã nguồn <span aria-hidden="true">↗</span></a>
+  </header>
+  <div class="layout">
+    <nav aria-label="Mục lục">
+      <strong>Sử dụng V0</strong>
+      <a href="#start">Bắt đầu</a>
+      <a href="#review">Đánh giá đề xuất</a>
+      <a href="#setup">Cài đặt local</a>
+      <a href="#api">Tra cứu API</a>
+      <a href="#issues">Xử lý sự cố</a>
+      <strong>Tìm hiểu hệ thống</strong>
+      <a href="#architecture">Kiến trúc</a>
+      <a href="#intelligence">Dữ liệu và quyết định</a>
+      <a href="#factory">Nhà máy AEF</a>
+      <a href="#control">Agent và quyền hạn</a>
+      <a href="#research">Nghiên cứu</a>
+      <a href="#references">Thuật ngữ và nguồn</a>
+    </nav>
+
+    <main id="start" tabindex="-1">
+      <div class="opening">
+        <small>V0 / Shadow Brain</small>
+        <h1>Đọc tín hiệu.<br>Chọn việc cần làm.</h1>
+        <p>AEO quan sát hoạt động trên GitHub để giúp đội kỹ thuật phát hiện việc đáng điều tra. Bạn quyết định có theo đuổi đề xuất hay không.</p>
+      </div>
+      <p><strong>Bạn muốn làm gì?</strong> Xem <a href="#example">một ví dụ không cần cài đặt</a>, <a href="#setup">chạy thử trên máy</a> hoặc <a href="#control">kiểm tra giới hạn quyền</a>. Trang này chỉ là tài liệu, không kết nối với tài khoản GitHub của bạn.</p>
+
+      <section id="review">
+        <small>Đã triển khai / Control Center</small>
+        <h2>Đánh giá một đề xuất</h2>
+        <ol>
+          <li><strong>Sources.</strong> Chọn <b lang="en">Sync repositories</b> để xếp lịch đồng bộ. Đợi worker xử lý rồi tải lại trang. Mặc định, nguồn đang hoạt động được kiểm tra mỗi 15 phút.</li>
+          <li><strong>Evidence.</strong> Đọc thông tin về kho mã, nhánh, thời điểm và kết quả của từng lần chạy. CI là quy trình tự động kiểm tra thay đổi phần mềm.</li>
+          <li><strong>Opportunities.</strong> Xem bằng chứng của từng đề xuất. Nút <b lang="en">Recompute from evidence</b> phân tích lại dữ liệu đã lưu, không tải thêm dữ liệu mới.</li>
+          <li>Ghi lý do rồi chọn <b>Accept</b> (nhận điều tra), <b>Defer</b> (để sau) hoặc <b>Reject</b> (từ chối). Chỉ đề xuất ở trạng thái <code>proposed</code> mới nhận quyết định.</li>
+        </ol>
+        <aside id="example">
+          <small>Ví dụ mô phỏng / 7 ngày</small>
+          <h3>Ba lần thất bại, một đề xuất</h3>
+          <p>Trong cùng kho mã, quy trình <code>checkout-tests</code> thất bại hai lần trên nhánh chính và một lần trên nhánh tính năng. AEO gom cả ba lần thành một đề xuất. Lỗi của quy trình khác không được cộng vào.</p>
+          <p>Người phụ trách có thể chọn <b>Accept</b> với lý do “Đối chiếu môi trường chạy trước khi kết luận lỗi thanh toán”. Chưa có bằng chứng về nguyên nhân và chưa có quyền sửa mã.</p>
+        </aside>
+        <p>Nếu số lần thất bại trong bảy ngày gần nhất giảm xuống dưới ba, lần phân tích tiếp theo đánh dấu đề xuất chưa xử lý là <code>expired</code>. Khi tín hiệu trở lại, đề xuất hết hạn có thể mở lại. Quyết định đã ghi của con người được giữ nguyên.</p>
+      </section>
+
+      <section id="setup">
+        <small>Hướng dẫn / Windows PowerShell</small>
+        <h2>Chạy V0 trên máy cá nhân</h2>
+        <p>Cần mã nguồn AEO, Python 3.12 hoặc 3.13, uv, Node.js 24, pnpm và Docker Compose. Mở PowerShell tại thư mục gốc của repo. Dùng môi trường phát triển tin cậy, không công khai cổng API.</p>
+        <h3>1. Chuẩn bị cấu hình</h3>
+        <pre><code>if (!(Test-Path .env)) { Copy-Item .env.example .env }</code></pre>
+        <p>Trong <code>.env</code>, đặt <code>AEO_GITHUB_REPOSITORIES</code> và <code>AEO_GITHUB_PUBLIC_REPOSITORIES</code> thành cùng một danh sách JSON, ví dụ <code>["owner/repo"]</code>. Thay bằng kho công khai bạn được phép quan sát. Để trống <code>AEO_GITHUB_TOKEN</code> cho lần thử này.</p>
+        <h3>2. Khởi động hạ tầng và tạo bảng</h3>
+        <pre><code>docker compose up -d postgres object-store object-store-init
+uv sync --all-packages --all-groups
+pnpm install --frozen-lockfile
+uv run alembic -c infra/migrations/alembic.ini upgrade head</code></pre>
+        <p>Đợi PostgreSQL và kho lưu trữ sẵn sàng. Nếu một lệnh báo lỗi, dừng ở bước đó và xem <a href="#issues">cách xử lý</a>.</p>
+        <h3>3. Mỗi dòng chạy trong một cửa sổ riêng</h3>
+        <pre><code>uv run --package aeo-api uvicorn aeo_api.main:app --host 127.0.0.1 --port 8100
+uv run --package aeo-worker python -m aeo_worker
+pnpm dev:web</code></pre>
+        <p>Kiểm tra <code>http://127.0.0.1:8100/health/ready</code> trả về <code>ready</code>. Mở <code>http://127.0.0.1:3210/sources</code> và <a href="#review">đồng bộ nguồn</a>. Dừng từng tiến trình bằng <kbd>Ctrl</kbd> + <kbd>C</kbd>, rồi chạy <code>docker compose stop</code> để giữ lại dữ liệu.</p>
+      </section>
+
+      <section id="api">
+        <small>Đã triển khai / FastAPI</small>
+        <h2>Tra cứu API</h2>
+        <p>Địa chỉ gốc: <code>http://127.0.0.1:8100</code>. Xem lược đồ và tham số đầy đủ tại <code>/docs</code> trên API đang chạy. Đường dẫn này khác với website tài liệu tĩnh.</p>
+        <dl class="routes">
+          <dt>GET /health/live</dt><dd>Tiến trình API đang chạy.</dd>
+          <dt>GET /health/ready</dt><dd>Kiểm tra PostgreSQL. Trả 503 khi không kết nối được.</dd>
+          <dt>GET /v1/overview</dt><dd>Tổng quan hoạt động.</dd>
+          <dt>GET /v1/sources</dt><dd>Nguồn đã cấu hình và trạng thái đồng bộ.</dd>
+          <dt>GET /v1/observations</dt><dd>Lọc theo <code>source_id</code>. Giới hạn <code>limit</code> từ 1 đến 100, mặc định 50.</dd>
+          <dt>GET /v1/observations/{observation_id}</dt><dd>Tra cứu một quan sát theo UUID.</dd>
+          <dt>GET /v1/opportunities</dt><dd>Danh sách đề xuất và bằng chứng. Giới hạn như danh sách quan sát.</dd>
+          <dt>POST /v1/sources/github/sync</dt><dd>Yêu cầu đồng bộ các nguồn đủ điều kiện.</dd>
+          <dt>POST /v1/opportunities/recompute</dt><dd>Yêu cầu phân tích lại các nguồn có dữ liệu workflow.</dd>
+          <dt>POST /v1/opportunities/{opportunity_id}/triage</dt><dd>Ghi quyết định và lý do vào nhật ký nội bộ. Không tạo nhánh hoặc pull request.</dd>
+        </dl>
+        <h3>Gửi lại yêu cầu an toàn</h3>
+        <p>Cả ba lệnh POST yêu cầu header <code>Idempotency-Key</code>. Dùng khóa mới cho mỗi thao tác, chỉ dùng lại khóa khi gửi lại đúng yêu cầu trước. Thiếu khóa trả 400; cùng khóa nhưng đổi nội dung trả 409.</p>
+        <p>Đồng bộ và phân tích trả 202. Xem <code>queued</code> để biết số job được thêm, kể cả khi bằng 0. Với triage, gửi JSON có <code>action</code> là <code>accept</code>, <code>defer</code> hoặc <code>reject</code> và <code>reason</code> không trống, tối đa 1.000 ký tự.</p>
+        <pre><code>{"action":"defer","reason":"Chờ đối chiếu lần chạy tiếp theo"}</code></pre>
+      </section>
+
+      <section id="issues">
+        <small>Vận hành / Kiểm tra nhanh</small>
+        <h2>Xử lý sự cố</h2>
+        <details>
+          <summary>API hoạt động nhưng chưa sẵn sàng</summary>
+          <p>Chạy <code>docker compose ps</code> và đối chiếu cổng PostgreSQL với <code>AEO_DATABASE_URL</code> trong <code>.env</code>. Cổng máy chủ mặc định là 55432. Kiểm tra migration riêng vì readiness chỉ thử kết nối.</p>
+        </details>
+        <details>
+          <summary>Đã đồng bộ nhưng chưa có đề xuất</summary>
+          <p>Kiểm tra worker đang chạy, thời điểm đồng bộ và dữ liệu trong Evidence. Kho không có đủ ba lần thất bại của cùng workflow trong bảy ngày có thể không có đề xuất nào.</p>
+        </details>
+        <details>
+          <summary>Nguồn bị từ chối hoặc giới hạn truy cập</summary>
+          <p>Kiểm tra danh sách kho, hạn token và quyền đọc. Với <code>github_rate_limited</code>, đợi hạn mức được cấp lại. Không cấp quyền ghi để khắc phục lỗi đọc.</p>
+        </details>
+      </section>
+
+      <section id="architecture">
+        <small>Đã triển khai / Luồng dữ liệu</small>
+        <h2>Kiến trúc của V0</h2>
+        <p>Control Center dùng Next.js để hiển thị dữ liệu từ FastAPI. API và worker là hai tiến trình dùng chung mã nền tảng. PostgreSQL lưu trạng thái, hàng đợi công việc và sự kiện; kho tương thích S3 lưu nội dung bằng chứng đã lọc.</p>
+        <ol>
+          <li>Worker lấy công việc trong hàng đợi và gọi GitHub bằng GET. Bộ kết nối đọc thông tin kho, commit, pull request, issue và lần chạy Actions.</li>
+          <li>Hệ thống chọn các trường được phép, lọc dữ liệu nhạy cảm và lưu dấu kiểm tra nội dung. Khóa sự kiện giúp tránh ghi trùng khi đồng bộ lại.</li>
+          <li>Worker nhóm tín hiệu CI theo kho và workflow. API cung cấp đề xuất để người dùng đánh giá và ghi quyết định.</li>
+        </ol>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/docs/adr/0002-postgres-as-canonical-state.md">Vì sao PostgreSQL lưu trạng thái chuẩn?</a></p>
+      </section>
+
+      <section id="intelligence">
+        <small>Thiết kế / Quyết định</small>
+        <h2>Từ tín hiệu đến quyết định</h2>
+        <p>Một lần chạy thất bại là quan sát. “Lỗi do thư viện mới” là giả thuyết. Để phân biệt, mô hình dự kiến lưu nguồn, thời điểm và bằng chứng phản bác cho mỗi nhận định. Dữ liệu quá cũ hoặc mâu thuẫn là lý do để dừng và hỏi thêm.</p>
+        <p>Đề xuất có giá trị khi gắn với mục tiêu, chi phí và rủi ro. V0 mới dùng <a href="https://github.com/lethinh26/AEF/blob/main/docs/adr/0008-deterministic-ci-opportunity-seeding.md">quy tắc CI cố định</a>, chưa tự xác định nguyên nhân hay phân bổ ngân sách.</p>
+      </section>
+
+      <section id="factory">
+        <small>Lộ trình / AI Engineering Factory</small>
+        <h2>Nhà máy phần mềm AEF</h2>
+        <p>AEO xác định mục tiêu và chọn công việc. AEF là năng lực biến yêu cầu đã duyệt thành phần mềm có thể kiểm tra. Với yêu cầu “mã giảm giá chỉ dùng một lần”, đội ngũ phải chốt cả trường hợp hai đơn hàng cùng áp mã.</p>
+        <p>Trong thiết kế, AEF chuẩn bị đặc tả, chọn thành phần có thể tái sử dụng, tạo bản sửa và chạy thử trong môi trường cô lập. Bộ kiểm thử do bên khác kiểm soát xác nhận có đúng một giao dịch được giảm giá. Vượt qua kiểm thử chưa chứng minh tác động thực tế sau phát hành.</p>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/06_Production/03_Independent_Verification.md">Bốn tầng bằng chứng kiểm chứng</a></p>
+      </section>
+
+      <section id="control">
+        <small>Quản trị / Ranh giới quyền</small>
+        <h2>Agent được phép làm gì?</h2>
+        <p><strong>Hiện tại:</strong> bộ quan sát không tải mã nguồn, diff, log CI hay tệp kết quả của workflow. Khi cần kho riêng, dùng token riêng giới hạn đúng kho, chỉ đọc Metadata, Contents, Issues, Pull requests và Actions. Không ghi token vào mã, ảnh chụp hay biên bản đánh giá.</p>
+        <p><strong>Thiết kế:</strong> mô hình đề nghị thao tác qua công cụ có kiểm soát. Mỗi nhiệm vụ phải giới hạn tài nguyên, ngân sách và thời gian; con người có thể thu hồi quyền. Mô hình không tự cấp phép, trực tiếp chạy lệnh trên máy chủ hoặc tự xác nhận thành công.</p>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/06_Production/01_OpenAI_Compatible_Runtime.md">Thiết kế môi trường chạy agent</a> · <a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/08_Governance/03_Threat_Model.md">Mô hình rủi ro</a></p>
+      </section>
+
+      <section id="research">
+        <small>Nghiên cứu / Chưa có kết luận</small>
+        <h2>Khi nào có thể nói AEO tiến bộ?</h2>
+        <p>Đầu tiên, người đánh giá không biết nguồn đề xuất sẽ so sánh chất lượng phát hiện với quy tắc CI đơn giản. Tiếp theo, thử lại năng lực học từ dự án A trên dự án B chưa từng gặp, giữ nguyên mô hình và ngân sách. Đo tỷ lệ hoàn thành, lỗi mới, thời gian đánh giá và chi phí.</p>
+        <p>Nếu chỉ tốt hơn trên dự án A, chưa đủ cơ sở để tuyên bố hệ thống tự cải thiện. Xem <a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/10_Implementation/01_Research_Program.md">chương trình nghiên cứu</a> và <a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/10_Implementation/04_Acceptance_Test_Matrix.md">ma trận nghiệm thu</a>.</p>
+      </section>
+
+      <section id="references">
+        <small>Tra cứu / Đọc thêm</small>
+        <h2>Thuật ngữ và nguồn</h2>
+        <dl>
+          <dt>Observation</dt><dd>Sự kiện đã ghi nhận, kèm nguồn và thời điểm.</dd>
+          <dt>Finding</dt><dd>Nhận định rút ra từ một hoặc nhiều quan sát.</dd>
+          <dt>Opportunity</dt><dd>Đề xuất một hành động có lý do và bằng chứng.</dd>
+          <dt>Mission</dt><dd>Nhiệm vụ được cấp quyền trong phạm vi cụ thể, thuộc lộ trình.</dd>
+        </dl>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/README.md">Hồ sơ kiến trúc</a> · <a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/11_Appendices/01_Glossary.md">Từ điển</a> · <a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/11_Appendices/03_References.md">Tài liệu tham khảo</a></p>
+      </section>
+      <footer><a href="#top">Về đầu cẩm nang ↑</a></footer>
+    </main>
+  </div>
+</body>
+</html>
