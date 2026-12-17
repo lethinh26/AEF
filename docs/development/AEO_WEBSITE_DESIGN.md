@@ -17,7 +17,7 @@ AEO hướng tới việc theo đuổi mục tiêu kỹ thuật lâu dài. Hệ 
 
 **Hiện trạng khi triển khai:** [GitHub Shadow Observer](../adr/0007-read-only-github-shadow-observer.md) là phần đầu của V0. AEO đọc dữ liệu GitHub, [gom các lần CI thất bại](../adr/0008-deterministic-ci-opportunity-seeding.md) và đề xuất để con người xem xét. Tự sửa mã, tạo SaaS và tự cải thiện là mục tiêu, chưa phải chức năng đang chạy.
 
-**Đợt 1:** mở [trang giới thiệu](../site/index.html) trực tiếp hoặc chạy `python -m http.server 8080 --bind 127.0.0.1 --directory docs/site` từ gốc repo. Phạm vi gồm cảnh mở đầu, ví dụ AEO/AEF, hiện trạng và đường dẫn đến tài liệu. Các phần sau mô tả đích thiết kế, không phải danh sách tính năng đã phát hành.
+**Xem trước:** mở [trang giới thiệu](../site/index.html) hoặc [cẩm nang](../site/guide.html) trực tiếp. Để kiểm tra qua HTTP, chạy `python -m http.server 8080 --bind 127.0.0.1 --directory docs/site` từ gốc repo. Nội dung dùng HTML tĩnh và các mục có thể mở bằng bàn phím. SVG gốc với hiệu ứng CSS thay cho video nền để giữ nhẹ trang, không phụ thuộc quyền sử dụng video ngoài và hỗ trợ giảm chuyển động.
 
 ## Điều hướng và đường đọc
 
