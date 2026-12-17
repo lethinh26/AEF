@@ -190,6 +190,15 @@ footer svg { color: var(--blue); }
 }
 
 @media (prefers-reduced-motion: no-preference) and (min-width: 901px) {
+  @supports (animation-timeline: view()) {
+    .map path:first-child {
+      stroke-dasharray: 1;
+      animation: trace linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 100%;
+    }
+    @keyframes trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  }
   .factory { animation: construct 1.3s cubic-bezier(.2,.7,.3,1); }
   @keyframes construct {
     from { opacity: .2; clip-path: inset(90% 0 0); }

@@ -27,6 +27,7 @@
       <a href="#architecture">Kiến trúc</a>
       <a href="#intelligence">Dữ liệu và quyết định</a>
       <a href="#factory">Nhà máy AEF</a>
+      <a href="#saas">Ví dụ xây dựng SaaS</a>
       <a href="#control">Agent và quyền hạn</a>
       <a href="#research">Nghiên cứu</a>
       <a href="#references">Thuật ngữ và nguồn</a>
@@ -142,6 +143,25 @@ pnpm dev:web</code></pre>
         <p>AEO xác định mục tiêu và chọn công việc. AEF là năng lực biến yêu cầu đã duyệt thành phần mềm có thể kiểm tra. Với yêu cầu “mã giảm giá chỉ dùng một lần”, đội ngũ phải chốt cả trường hợp hai đơn hàng cùng áp mã.</p>
         <p>Trong thiết kế, AEF chuẩn bị đặc tả, chọn thành phần có thể tái sử dụng, tạo bản sửa và chạy thử trong môi trường cô lập. Bộ kiểm thử do bên khác kiểm soát xác nhận có đúng một giao dịch được giảm giá. Vượt qua kiểm thử chưa chứng minh tác động thực tế sau phát hành.</p>
         <p><a href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/06_Production/03_Independent_Verification.md">Bốn tầng bằng chứng kiểm chứng</a></p>
+      </section>
+
+      <section id="saas">
+        <small>Mô phỏng / Chưa có trong V0</small>
+        <h2>Từ sổ đặt phòng đến SaaS</h2>
+        <p>Bạn có thể bắt đầu bằng một yêu cầu không cần thuật ngữ lập trình: “Tôi muốn khách chọn ngày, xem phòng trống và nhận xác nhận. Nếu hai người cùng đặt phòng cuối, chỉ một người được giữ chỗ.”</p>
+        <ol>
+          <li><strong>Chốt phạm vi.</strong> AEO hỏi điều gì xảy ra khi khách hủy. Bạn muốn người khác đặt được phòng đó ngay. Bạn chỉ duyệt bản thử dùng dữ liệu giả và chưa cho phép thu tiền.</li>
+          <li><strong>Thử như một khách hàng.</strong> AEF dựng lịch phòng và màn hình xác nhận. Bạn đặt cùng một phòng từ hai thiết bị, kiểm tra chỉ một lượt thành công, rồi hủy lượt đó và thử đặt lại.</li>
+          <li><strong>Thêm khách sạn thứ hai.</strong> Thay vì cài hai bản riêng, bạn cho nhiều khách sạn thuê cùng một dịch vụ phần mềm (SaaS). Cả hai đều có phòng 101. Đặt phòng 101 ở khách sạn A không được làm mất chỗ ở B. Nhân viên B cũng không được xem đơn của A, kể cả khi có đường dẫn trực tiếp.</li>
+        </ol>
+        <aside id="teams">
+          <small>Mô phỏng / Điều phối trong doanh nghiệp</small>
+          <h3>Khi hai đội cùng thêm thanh toán</h3>
+          <p>Chủ sản phẩm duyệt thử nghiệm thanh toán giả lập. AEO giao đội đặt phòng xác nhận ai giữ được chỗ và đội thanh toán chỉ thu tiền khi có xác nhận. Mỗi đội có kho mã, quyền sửa và ngân sách riêng.</p>
+          <p>AEF tạo bản sửa trên từng nhánh thử. Bên kiểm chứng độc lập chạy cả hai phiên bản cùng nhau. Nếu có một xác nhận nhưng hai lần trừ tiền, họ trả kết quả cho hai đội và chặn phát hành. Khi ca thử đạt, người phụ trách vẫn phải duyệt trước khi triển khai.</p>
+          <p><a href="index.html#factory">So sánh kết quả ba lần thử</a> · <a href="#control">Ai có quyền thay đổi phần mềm?</a></p>
+        </aside>
+        <p><strong>V0 hiện tại</strong> chỉ quan sát GitHub và <a href="#example">đề xuất việc cần điều tra</a>. V0 chưa tự tạo ứng dụng, sửa mã hay phát hành SaaS.</p>
       </section>
 
       <section id="control">
