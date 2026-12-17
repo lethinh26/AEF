@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080c14">
+  <meta name="description" content="AEO là gì? Tìm hiểu vai trò của nhà máy phần mềm AEF trong một tổ chức kỹ thuật tự chủ và những gì GitHub Shadow Observer đã làm được.">
+  <title>AEO — Autonomous Engineering Organization</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=Geist+Mono:wght@500&amp;display=swap">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">Bỏ qua điều hướng</a>
+  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="arrow" viewBox="0 0 24 24">
+      <path d="M5 12h14m-7-7 7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+  </svg>
+  <main>
+    <section class="hero" id="vision" aria-labelledby="title">
+      <header class="wrap">
+        <a class="brand" href="#vision" aria-label="AEO — Trang chủ">
+          <svg width="42" height="36" viewBox="0 0 42 36" aria-hidden="true">
+            <path fill="white" d="M0 34 18 2h7L7 34zm11 0 4-7h17l4 7z"/>
+            <path fill="#09d4f4" d="m27 6 15 28h-8L23 13z"/>
+          </svg>
+          AEO
+        </a>
+        <nav aria-label="Điều hướng chính">
+          <a href="#vision">Tầm nhìn</a>
+          <a href="#organization">AEO &amp; AEF</a>
+          <a href="#status">Hiện trạng</a>
+          <a href="#docs">Tài liệu</a>
+        </nav>
+        <a class="source external" href="https://github.com/lethinh26/AEF">
+          GitHub <svg aria-hidden="true"><use href="#arrow"/></svg>
+        </a>
+      </header>
+      <div class="intro wrap" id="main" tabindex="-1">
+        <p class="label" lang="en">Autonomous Engineering Organization</p>
+        <h1 id="title" lang="en">Beyond AI Coding.<br><span>Towards Autonomous<br>Engineering.</span></h1>
+        <p class="lead">AEO hướng tới một tổ chức kỹ thuật tự chủ, nơi con người đặt mục tiêu và AI phối hợp để xây dựng, kiểm chứng và cải tiến phần mềm.</p>
+        <div class="actions">
+          <a class="button primary" href="#organization">Khám phá AEO <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="button" href="#docs">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/>
+            </svg>
+            Đọc tài liệu
+          </a>
+        </div>
+      </div>
+      <img class="factory" src="factory.svg" width="1000" height="840" alt="" fetchpriority="high">
+      <div class="legend wrap">
+        <a href="#organization"><svg aria-hidden="true"><use href="#arrow"/></svg> Cuộn để khám phá</a>
+        <span>Hình 01 <b>/</b> Mô phỏng nhà máy AEF</span>
+      </div>
+    </section>
+
+    <section class="story wrap" id="organization" aria-labelledby="case">
+      <div>
+        <p class="label">AEO &amp; AEF · Tình huống mô phỏng</p>
+        <h2 id="case">Hai khách đặt.<br>Chỉ còn một phòng.</h2>
+        <p>Hai khách cùng đặt phòng cuối cùng trên ứng dụng của một khách sạn. Cả hai đều nhận được xác nhận. Nếu chủ khách sạn muốn ngăn lỗi này tái diễn, AEO và AEF sẽ làm gì?</p>
+      </div>
+      <ol>
+        <li>
+          <h3>AEO chọn việc cần làm</h3>
+          <p>Tổ chức kỹ thuật tự chủ đối chiếu các lượt đặt trùng với mục tiêu của chủ khách sạn, đề xuất điều tra và xin phép trước khi sửa hệ thống.</p>
+        </li>
+        <li>
+          <h3>AEF xây dựng bản sửa</h3>
+          <p>Bên trong AEO, nhà máy phần mềm <span lang="en">AI Engineering Factory</span> tái hiện lỗi, sửa cách giữ phòng và viết bài kiểm thử cho hai yêu cầu đồng thời.</p>
+        </li>
+        <li>
+          <h3>Kết quả được kiểm chứng độc lập</h3>
+          <p>Một bộ kiểm thử độc lập gửi hai yêu cầu cho phòng cuối. Bản sửa chỉ đạt yêu cầu khi đúng một khách đặt được phòng. Con người quyết định có phát hành hay không.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="status" id="status" aria-labelledby="observer">
+      <div class="wrap">
+        <div>
+          <p class="label">Đã triển khai · Chỉ đọc</p>
+          <h2 id="observer" lang="en">GitHub Shadow Observer</h2>
+        </div>
+        <p>Hiện AEO đọc dữ liệu GitHub. Khi cùng một quy trình CI trong một kho mã thất bại ít nhất ba lần trong bảy ngày, AEO gom bằng chứng và đề xuất điều tra. Chấp nhận đề xuất không cấp quyền sửa mã.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap" id="docs">
+    <h2>Tài liệu trên GitHub</h2>
+    <a class="external" href="https://github.com/lethinh26/AEF/blob/main/architechture/docs/README.md">Tổng quan kiến trúc <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a class="external" href="https://github.com/lethinh26/AEF/blob/main/docs/adr/0008-deterministic-ci-opportunity-seeding.md">Quy tắc phát hiện lỗi CI <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+    <a class="top" href="#vision" aria-label="Về đầu trang"><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+</body>
+</html>
