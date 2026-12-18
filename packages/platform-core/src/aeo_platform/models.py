@@ -64,6 +64,7 @@ class Goal(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
         CheckConstraint("current_version > 0", name="goals_current_version_check"),
+        CheckConstraint("row_version > 0", name="ck_goals_row_version_positive"),
         {"schema": "planning"},
     )
 
@@ -75,6 +76,8 @@ class Goal(Base):
         PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False
     )
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -116,6 +119,11 @@ class SourceConnection(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", "external_id", name="uq_source_connection"),
         Index("ix_source_connections_due", "status", "sync_status", "next_sync_at"),
+        Index(
+            "ix_source_connections_retry_after",
+            "retry_after_at",
+            postgresql_where=text("retry_after_at IS NOT NULL"),
+        ),
         CheckConstraint("access_mode = 'read_only'", name="ck_source_connection_read_only"),
         CheckConstraint(
             "status IN ('active', 'paused', 'error')", name="ck_source_connection_status"
@@ -151,6 +159,7 @@ class SourceConnection(Base):
     sync_status: Mapped[str] = mapped_column(String(24), nullable=False, default="idle")
     sync_interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=900)
     next_sync_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    retry_after_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sync_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_sync_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_observation_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -220,6 +229,56 @@ class SourceCursor(Base):
     cursor: Mapped[dict[str, Any]] = mapped_column(JSON_DOCUMENT, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Claim(Base):
+    __tablename__ = "claims"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id"),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="claims_confidence_check"),
+        {"schema": "world"},
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("identity.organizations.id"), nullable=False
+    )
+    subject_ref: Mapped[str] = mapped_column(String(1024), nullable=False)
+    predicate: Mapped[str] = mapped_column(String(160), nullable=False)
+    object_value: Mapped[Any] = mapped_column(JSON_DOCUMENT, nullable=False)
+    confidence: Mapped[float] = mapped_column(Numeric(5, 4), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="active")
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class ClaimEvidence(Base):
+    __tablename__ = "claim_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "claim_id"], ["world.claims.tenant_id", "world.claims.id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "observation_id"],
+            ["world.observations.tenant_id", "world.observations.id"],
+            ondelete="CASCADE",
+        ),
+        UniqueConstraint("claim_id", "observation_id", "evidence_role"),
+        {"schema": "world"},
+    )
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True)
+    tenant_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    claim_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    observation_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    evidence_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
 
@@ -381,6 +440,20 @@ class ArtifactMetadata(Base):
     )
 
 
+class ArtifactUploadReservation(Base):
+    __tablename__ = "artifact_upload_reservations"
+    __table_args__ = (
+        Index("ix_artifact_upload_reservations_expires_at", "expires_at"),
+        {"schema": "infra"},
+    )
+
+    storage_key: Mapped[str] = mapped_column(String(1024), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
 class Finding(Base):
     __tablename__ = "findings"
     __table_args__ = (
@@ -403,6 +476,7 @@ class Finding(Base):
     summary: Mapped[str] = mapped_column(Text, nullable=False)
     severity: Mapped[str] = mapped_column(String(24), nullable=False)
     confidence: Mapped[float] = mapped_column(Numeric(5, 4), nullable=False)
+    assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON_DOCUMENT)
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
     first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
@@ -415,6 +489,7 @@ class Opportunity(Base):
     __tablename__ = "opportunities"
     __table_args__ = (
         UniqueConstraint("tenant_id", "id"),
+        CheckConstraint("row_version > 0", name="ck_opportunities_row_version_positive"),
         Index("ix_opportunities_tenant_status", "tenant_id", "status"),
         ForeignKeyConstraint(
             ["tenant_id", "goal_id"], ["planning.goals.tenant_id", "planning.goals.id"]
@@ -432,6 +507,8 @@ class Opportunity(Base):
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="proposed")
     score: Mapped[float | None] = mapped_column(Numeric(8, 4))
     risk_class: Mapped[str | None] = mapped_column(String(24))
+    assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON_DOCUMENT)
+    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

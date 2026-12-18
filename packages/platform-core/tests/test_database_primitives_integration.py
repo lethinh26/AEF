@@ -94,7 +94,7 @@ async def test_worker_claims_and_completes_a_durable_job() -> None:
 async def test_worker_retries_failures_without_persisting_exception_text(monkeypatch) -> None:
     from aeo_worker import runtime
 
-    async def failing_handler(_: dict) -> None:
+    async def failing_handler(_: dict, _lease=None) -> None:
         raise RuntimeError("provider_token=do-not-store-this")
 
     monkeypatch.setitem(runtime.HANDLERS, "integration.fail", failing_handler)

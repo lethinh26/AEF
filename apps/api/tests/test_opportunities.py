@@ -67,10 +67,16 @@ class DummyRecomputeSession:
 
 
 @pytest.mark.asyncio
-async def test_triage_updates_proposed_opportunity_and_writes_audit() -> None:
+async def test_triage_updates_proposed_opportunity_and_writes_audit(monkeypatch) -> None:
     opportunity_id = uuid4()
-    opportunity = SimpleNamespace(status="proposed", updated_at=None)
+    opportunity = SimpleNamespace(status="proposed", updated_at=None, row_version=3, assessment=None)
     session = DummySession(opportunity)
+    events = []
+
+    async def capture_event(_session, event):
+        events.append(event)
+
+    monkeypatch.setattr(opportunities_routes, "append_event", capture_event)
 
     result = await triage_opportunity(
         opportunity_id,
@@ -81,6 +87,8 @@ async def test_triage_updates_proposed_opportunity_and_writes_audit() -> None:
 
     assert result == {"id": str(opportunity_id), "status": "accepted"}
     assert opportunity.status == "accepted"
+    assert opportunity.row_version == 4
+    assert len(events) == 1 and events[0].aggregate_version == 4
     assert len(session.added) == 1
     assert session.added[0].action == "opportunity.triaged"
     assert session.added[0].details == {"action": "accept", "reason": "Reviewed evidence"}

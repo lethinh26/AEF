@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readObserver } from "@/lib/observer-read";
 import {
   OpportunityTriageControls,
   RecomputeOpportunitiesButton,
@@ -31,19 +32,8 @@ type Opportunity = {
   evidence: Evidence[];
 };
 
-async function loadOpportunities(): Promise<Opportunity[] | null> {
-  const apiBaseUrl = process.env.AEO_API_INTERNAL_URL ?? "http://127.0.0.1:8100";
-  try {
-    const response = await fetch(new URL("/v1/opportunities?limit=50", apiBaseUrl), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (!response.ok) return null;
-    const body = await response.json();
-    return body.opportunities as Opportunity[];
-  } catch {
-    return null;
-  }
+async function loadOpportunities() {
+  return readObserver<{ opportunities: Opportunity[]; local_observer: boolean }>("/v1/opportunities?limit=50");
 }
 
 function formatDate(value: string | null): string {
@@ -52,7 +42,8 @@ function formatDate(value: string | null): string {
 }
 
 export default async function OpportunitiesPage() {
-  const opportunities = await loadOpportunities();
+  const data = await loadOpportunities();
+  const opportunities = data?.opportunities ?? null;
 
   return (
     <main className="data-page">
@@ -68,13 +59,13 @@ export default async function OpportunitiesPage() {
 
       <section className="opportunity-toolbar">
         <div><strong>Deterministic discovery</strong><span>Repeated CI failures · 7-day window · minimum 3 failures · read-only investigation only</span></div>
-        <RecomputeOpportunitiesButton />
+        {data?.local_observer ? <RecomputeOpportunitiesButton /> : <span>Read-only observation</span>}
       </section>
 
       {opportunities === null ? (
-        <section className="data-empty-state"><h2>Opportunity service unavailable</h2><p>Start the local API and worker, then reload this page.</p></section>
+        <section className="data-empty-state"><h2>Opportunity service unavailable</h2><p>Check your authenticated session and service availability, then reload this page.</p></section>
       ) : opportunities.length === 0 ? (
-        <section className="data-empty-state"><h2>No opportunities generated yet</h2><p>Recompute from the current evidence to run the deterministic CI signal rules.</p></section>
+        <section className="data-empty-state"><h2>No visible opportunities</h2><p>{data?.local_observer ? "Recompute from current evidence to run deterministic CI rules." : "No opportunities are currently visible in your authorized scope."}</p></section>
       ) : (
         <section className="opportunity-list">
           {opportunities.map((item) => (
@@ -101,7 +92,7 @@ export default async function OpportunitiesPage() {
                 ))}
                 {item.evidence_count > item.evidence.length ? <small>Showing {item.evidence.length} of {item.evidence_count} linked observations.</small> : null}
               </div>
-              <OpportunityTriageControls id={item.id} status={item.status} />
+              {data?.local_observer ? <OpportunityTriageControls id={item.id} status={item.status} /> : null}
             </article>
           ))}
         </section>

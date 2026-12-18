@@ -16,6 +16,10 @@
 
 `Register source → Authenticate minimal scope → Inventory snapshot → Read event → Validate schema → Redact → Deduplicate → Normalize → Attach provenance → Store immutable observation → Update materialized view → Trigger analysis`.
 
+**V0 implementation:** GitHub REST pagination follows `Link` relations and rejects links that leave HTTPS `api.github.com`, change the repository identity or change the resource suffix. GitHub's canonical numeric `/repositories/{id}/...` pagination path is accepted only when `{id}` matches the repository metadata response. Each collection is bounded to 100 pages of at most 100 records; hitting the bound fails the job rather than committing a silently truncated snapshot. Filtered Actions workflow-run searches using `created` also fail closed at `total_count >= 1,000`, while unfiltered workflow-run pagination can exceed 1,000 within the page budget. Per-collection watermarks are committed with observations and materialized claims; each poll replays a two-day overlap for commits/PRs/issues and a 30-day overlap for workflow runs. Workflow-run event identity includes `updated_at` so lifecycle states are retained, while opportunity analysis deduplicates by run attempt.
+
+The connector classifies secondary rate limits from GitHub's response message as well as headers. A supplied `Retry-After` is preserved without a 24-hour cap. When primary remaining quota is zero, a usable `X-RateLimit-Reset` is mandatory and the later of Retry-After and reset is honored; without a usable reset the source fails closed and requires operator reactivation. Headerless or malformed secondary 403/429 responses with primary quota remaining wait at least 60 seconds. Unrepresentably large delays saturate at the maximum supported timestamp. The worker persists the upstream not-before time as `source_connections.retry_after_at` without requiring the current lease, so an observed 429 is not lost when heartbeat ownership changes. Successful syncs cannot clear a cooldown learned after they started. The scheduler—including manual force sync—and stale-job recovery honor the deadline. A known future deadline is preserved; an expired deadline is cleared only when no incomplete sync began after it. If a later in-flight sync may have observed an unpersisted rate limit, or no deadline survived, recovery dead-letters the stale job and pauses the source with an unknown-deadline sentinel. Queued and stale jobs with missing or malformed source references are dead-lettered before handler execution. An operator must verify GitHub's reset guidance and explicitly trigger Sync; only an unknown-deadline sentinel is cleared, never a known upstream deadline. Every job claim receives a unique lease owner; a 30-second heartbeat renews the five-minute lease, lease loss cancels the handler, and persistence transactions verify ownership before writing.
+
 Chỉ bước `Update materialized view` thay đổi World Model current. Raw observation là audit input bất biến (tuân thủ retention và quyền xóa dữ liệu). Với PII, “immutable” không có nghĩa lưu vĩnh viễn: thiết kế khả năng xóa/crypto-shred theo chính sách hợp lệ, audit giữ metadata không nhạy cảm.
 
 ## 3. Event envelope
@@ -40,6 +44,8 @@ Chỉ bước `Update materialized view` thay đổi World Model current. Raw ob
 
 Quy tắc: mỗi nguồn cung cấp `(source, source_event_id)` có thể dùng dedup; nếu thiếu thì tự tạo hash canonical fields và ghi chính sách approximation. Lưu `occurred_at` riêng với `received_at`.
 
+GitHub observation payloads are serialized canonically, stored under content-derived SHA-256 keys and referenced by `payload_ref` plus `payload_digest`. `ArtifactStore` verifies the supplied digest against the bytes before upload; the API recomputes the digest after retrieval and rejects mismatches before returning JSON. A durable 24-hour upload reservation is committed before any PUT. Upload workers lock all reservations in sorted key order until all sibling PUTs have settled and renew the 24-hour TTL after successful uploads before releasing those locks; the final observation transaction also locks reservations in sorted order. The final transaction creates artifact metadata only for newly inserted observations and removes reservations for referenced objects; ambiguous or partial uploads keep their reservation for delayed cleanup. The hourly cleanup sweep locks each expired reservation and checks `infra.artifact_metadata`, `world.observations.payload_ref` and `infra.outbox_events.payload_ref` across all tenants before deleting from S3. PUT and DELETE operations wait for boto3 threads to settle despite repeated task cancellation, preventing reservation locks from being released while an object-store operation remains in flight. Legacy S3 objects orphaned before migration `0006` and lacking reservation rows are not discovered by this sweep; metadata-only legacy records are conservatively retained. Future outbox/artifact writers must follow the same reservation protocol. Repository snapshots update the repository Asset and materialize five direct metadata claims (`default_branch`, `language`, `private`, `archived`, `fork`) with `world.claim_evidence` links to the snapshot observation. This is the current World Model V0 scope; source code, dependency topology and runtime relationships remain unmodeled.
+
 ## 4. Ingestion guarantees
 
 Đừng hứa exactly-once từ webhook đến side-effects. Dùng **at-least-once + idempotent processing**, outbox/inbox, cursor checkpoints và reconciliation. Backfill phải có `snapshot watermark`, phân biệt event replay với thay đổi mới; không tạo hàng chục cơ hội giống nhau sau backfill.
@@ -48,6 +54,33 @@ Quy tắc: mỗi nguồn cung cấp `(source, source_event_id)` có thể dùng 
 
 Theo dõi: availability của source, lag p50/p95, event loss estimate, duplicate rate, parse fail %, redaction coverage, schema drift, missing inventory, false attribution. Nếu nguồn critical bị mất hoặc metric quá cũ, downgrade Goal theo policy; không tự hành động ghi dựa trên dữ liệu suy đoán.
 
+**Implemented reporting slice (2026-11-27).** The read-only
+`GET /v1/sources/{source_id}/quality` endpoint and `/sources/{id}`
+dashboard use the actual stored GitHub polling cursor and connection.
+The cursor v2 receipt must match the completed sync timestamp, four
+collection counts plus the repository snapshot, and inserted + duplicate
+counts. Missing/unsupported/inconsistent receipts are unavailable, never
+interpreted as zero or fresh. Poll age uses a descriptive threshold of
+twice the configured interval, not a production SLO.
+
+One PostgreSQL statement scopes the connection and the latest 200 accepted
+observations to the current tenant, source key, asset and observation ACL.
+Nearest-rank p50/p95 measure event time to observation time; missing,
+negative or future timestamps are counted separately. The sample is
+bounded and explicitly not a completeness watermark. A stored cursor's
+source-level counts are operational metadata from the known GitHub
+public/internal normalization path, not counts of restricted observation
+bodies. No raw cursor or credential is returned. Source-filtered
+observation reads also require exact source key and asset.
+
+Verification: 21 tests passed including the existing actual
+PostgreSQL/S3 CI-to-goal ingestion fixture, where a second poll persisted
+one new observation and three duplicates. Other tests exclude sibling,
+denied, foreign and restricted observations and exercise cursor validation
+and ACL revocation. The remote GitHub response is controlled. Upstream
+event loss, parser error and redaction coverage, external schema drift,
+inventory quality and causal attribution are not measured by this slice.
+
 ## 6. Sensitivity and data minimization
 
 - Mask secrets qua nhiều bước: source connector, central redaction, log sink.
@@ -55,6 +88,8 @@ Theo dõi: availability của source, lag p50/p95, event loss estimate, duplicat
 - Bỏ tài khoản, email, token, key, payment data khỏi prompts; định danh cần thiết bằng pseudonym.
 - Data retention theo tenant/purpose; quá hạn phải xóa bản gốc và index liên quan.
 - Model provider policy về nơi lưu và dùng dữ liệu là **điều kiện hợp đồng** cần kiểm tra, không suy đoán từ chuẩn API.
+
+**Implementation evidence (2026-11-27):** GitHub text normalization and the worker's central ingress pass share `aeo_contracts.redaction`. Before artifact hashing, recursively sanitize metadata and known configured secret values; reject a sensitive source event identity instead of changing dedup semantics. Evidence URLs discard query/fragment and reject credentials or suspicious paths. Structured logs redact nested values and rendered exceptions; existing stdlib handlers redact their formatted output. The observation detail endpoint verifies the original digest before providing a redacted preview and sets `payload_redacted` if the preview differs from the stored artifact. Local regression: `uv run --no-sync pytest -q packages/domain-contracts/tests/test_redaction.py packages/platform-core/tests/test_logging.py packages/github-connector/tests/test_normalize.py apps/api/tests/test_sources.py apps/worker/tests/test_github_sync.py` (38 passed). These controls are best-effort, not a proof that arbitrary secrets cannot leak; historical objects are unchanged, real CI logs are not ingested yet, and model egress remains disabled pending a dedicated authorization/scanning boundary.
 
 ## 7. Các tín hiệu chủ động hữu ích
 

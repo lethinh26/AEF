@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from aeo_platform.jobs import enqueue_job
@@ -62,15 +62,19 @@ async def queue_due_github_syncs(
     force: bool = False,
     allowed_repositories: list[str] | None = None,
     limit: int = 20,
+    tenant_id: UUID | None = None,
 ) -> list[UUID]:
     now = datetime.now(UTC)
     statement = select(SourceConnection).where(
         SourceConnection.provider == "github",
         SourceConnection.status == "active",
         SourceConnection.sync_status.in_(["idle", "failed", "running"]),
+        or_(SourceConnection.retry_after_at.is_(None), SourceConnection.retry_after_at <= now),
     )
     if not force:
         statement = statement.where(SourceConnection.next_sync_at <= now)
+    if tenant_id is not None:
+        statement = statement.where(SourceConnection.tenant_id == tenant_id)
     if allowed_repositories is not None:
         if not allowed_repositories:
             return []
@@ -81,6 +85,8 @@ async def queue_due_github_syncs(
 
     queued: list[UUID] = []
     for source in sources:
+        if source.retry_after_at is not None and source.retry_after_at <= now:
+            source.retry_after_at = None
         active_job = await find_active_source_job(
             session,
             tenant_id=source.tenant_id,

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
+from aeo_contracts.discovery import OpportunityAssessment
 from aeo_contracts.events import EventEnvelope
 from aeo_platform.bootstrap import LOCAL_ORGANIZATION_ID
 from aeo_platform.db import get_session
@@ -28,6 +29,8 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from aeo_api.auth import LOCAL_ACCESS, Access, require_local_observer
+
 router = APIRouter(prefix="/v1", tags=["opportunities"])
 
 
@@ -48,6 +51,7 @@ class OpportunityTriageRequest(BaseModel):
 async def list_opportunities(
     session: Annotated[AsyncSession, Depends(get_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
     evidence_count = (
         select(func.count(OpportunityEvidence.id))
@@ -60,7 +64,7 @@ async def list_opportunities(
     )
     rows = await session.execute(
         select(Opportunity, evidence_count)
-        .where(Opportunity.tenant_id == LOCAL_ORGANIZATION_ID)
+        .where(Opportunity.tenant_id == access.tenant_id, access.opportunity_scope())
         .order_by(Opportunity.updated_at.desc())
         .limit(limit)
     )
@@ -86,7 +90,8 @@ async def list_opportunities(
                 & (Finding.id == OpportunityEvidence.finding_id),
             )
             .where(
-                OpportunityEvidence.tenant_id == LOCAL_ORGANIZATION_ID,
+                OpportunityEvidence.tenant_id == access.tenant_id,
+                access.observation_scope(),
                 OpportunityEvidence.opportunity_id.in_(opportunity_ids),
             )
             .order_by(Observation.occurred_at.desc())
@@ -103,6 +108,7 @@ async def list_opportunities(
                     "external_url": observation.external_url,
                     "finding_title": finding.title if finding else None,
                     "finding_severity": finding.severity if finding else None,
+                    "finding_assessment": finding.assessment if finding else None,
                 }
             )
 
@@ -116,20 +122,24 @@ async def list_opportunities(
                 "status": opportunity.status,
                 "score": float(opportunity.score) if opportunity.score is not None else None,
                 "risk_class": opportunity.risk_class,
+                "assessment": opportunity.assessment,
+                "row_version": opportunity.row_version,
                 "created_at": opportunity.created_at,
                 "updated_at": opportunity.updated_at,
                 "evidence_count": count,
                 "evidence": evidence_by_opportunity[opportunity.id],
             }
         )
-    return {"opportunities": items, "count": len(items)}
+    return {"opportunities": items, "count": len(items), "local_observer": access.local}
 
 
 @router.post("/opportunities/recompute", status_code=status.HTTP_202_ACCEPTED)
 async def recompute_opportunities(
     session: Annotated[AsyncSession, Depends(get_session)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
+    require_local_observer(access)
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     async with session.begin():
@@ -180,7 +190,9 @@ async def recompute_opportunities(
             "skipped_no_observations": skipped_no_observations,
             "job_ids": [str(job_id) for job_id in queued],
         }
-        complete_idempotency(record, response_status=status.HTTP_202_ACCEPTED, response_body=response)
+        complete_idempotency(
+            record, response_status=status.HTTP_202_ACCEPTED, response_body=response
+        )
         await append_event(
             session,
             EventEnvelope(
@@ -207,7 +219,9 @@ async def triage_opportunity(
     request: OpportunityTriageRequest,
     session: Annotated[AsyncSession, Depends(get_session)],
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    access: Access = LOCAL_ACCESS,
 ) -> dict[str, Any]:
+    require_local_observer(access)
     if not idempotency_key:
         raise HTTPException(status_code=400, detail="Idempotency-Key header is required")
     status_by_action = {
@@ -245,7 +259,12 @@ async def triage_opportunity(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Opportunity cannot be triaged from status '{opportunity.status}'",
             )
+        if opportunity.assessment and OpportunityAssessment.model_validate(
+            opportunity.assessment
+        ).expiry <= datetime.now(UTC):
+            raise HTTPException(status_code=409, detail="Opportunity assessment has expired")
         opportunity.status = status_by_action[request.action]
+        opportunity.row_version += 1
         opportunity.updated_at = func.now()
         session.add(
             AuditEvent(
@@ -266,11 +285,13 @@ async def triage_opportunity(
             session,
             EventEnvelope(
                 event_id=uuid4(),
-                event_type="opportunity.deferred" if request.action == "defer" else "opportunity.triaged",
+                event_type="opportunity.deferred"
+                if request.action == "defer"
+                else "opportunity.triaged",
                 event_version=1,
                 aggregate_type="opportunity",
                 aggregate_id=opportunity_id,
-                aggregate_version=1,
+                aggregate_version=opportunity.row_version,
                 tenant_id=LOCAL_ORGANIZATION_ID,
                 occurred_at=datetime.now(UTC),
                 observed_at=datetime.now(UTC),

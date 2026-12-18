@@ -1,6 +1,18 @@
 import asyncio
 from logging.config import fileConfig
 
+from aeo_platform import (  # noqa: F401
+    authority_models,
+    budget_models,
+    capability_models,
+    goal_models,
+    identity_models,
+    mission_models,
+    outcome_models,
+    portfolio_models,
+    pr_delivery_models,
+    provider_models,
+)
 from aeo_platform.config import get_settings
 from aeo_platform.models import Base
 from alembic import context

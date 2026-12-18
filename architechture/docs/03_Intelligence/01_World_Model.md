@@ -10,6 +10,8 @@ RAG hỗ trợ truy xuất; World Model hỗ trợ **quyết định trong thế
 
 Nhóm thành 4 tầng: **inventory** (cái gì tồn tại), **topology** (phụ thuộc), **behavior** (trạng thái runtime), **intent** (mục tiêu/quy tắc). Đừng ép toàn bộ code AST vào graph persistence; lưu reference tới code index/commit và tạo các edges giá trị cao.
 
+**Implementation status — V0 (2026-11-22, locally verified):** the current asset catalog contains the two configured GitHub repositories, displayed as `Clucky` and `New-API` while retaining their GitHub slugs as external identity. Repository snapshots materialize `default_branch`, `language`, `private`, `archived` and `fork` as source-backed claims. Commits, pull requests, issues and workflow runs remain observations; code symbols, branches, services, deployment topology and ownership discovery are not inferred yet. Both configured repositories completed a fresh local sync on 2026-11-22. The Control Center exposes the current inventory and claims at `/world`.
+
 ## 3. Relation vocabulary
 
 `owns`, `depends_on`, `calls`, `reads_from`, `writes_to`, `deploys`, `exposes`, `measured_by`, `affected_by`, `implements`, `violates`, `supports_goal`, `introduced_by`, `validated_by`, `supersedes`, `possibly_causes`.
@@ -17,6 +19,8 @@ Nhóm thành 4 tầng: **inventory** (cái gì tồn tại), **topology** (phụ
 Quan hệ có `direction`, `valid_from/to`, `source`, `confidence`, `verification_state`, `scope`, `access_label`. Phân biệt `CALLS` suy ra từ static analysis và `CALLS` được trace xác nhận. Khả năng tự suy diễn nhân quả phải nằm ở một lớp riêng, không tự biến thành FACT.
 
 ## 4. Bitemporal evidence
+
+The current V0 schema is the smaller `world.claims` and `world.claim_evidence` model created by migration `0001_foundation`: `subject_ref`, `predicate`, `object_value`, `confidence`, `status`, `first_seen_at` and `last_seen_at`, with each evidence row linking a claim to an observation. A changed repository value creates a distinct claim and marks the prior active value `superseded`; its evidence is retained. The richer bitemporal schema below remains a target extension and is not implemented by V0.
 
 **Schema đề xuất:**
 
@@ -64,6 +68,10 @@ Không áp TTL cố định cho mọi thứ. Ví dụ: ownership có thể tính
 ## 7. Reconciliation
 
 - Webhook/CI event có thể lặp, muộn, mất thứ tự; dùng idempotency + source cursor.
+- GitHub polling uses a per-collection watermark with a two-day replay overlap; commit/issue server filters and updated-time pagination are bounded to 100 pages (10,000 records) per collection. The cursor advances only in the same transaction that commits observations and claims.
+- GitHub pagination accepts either the original `/repos/{owner}/{repo}/...` path or GitHub's canonical `/repositories/{id}/...` link only when the numeric ID matches the repository metadata and the resource suffix is unchanged. HTTPS and `api.github.com` remain mandatory. Filtered Actions workflow-run searches using `created` fail closed at `total_count >= 1,000`; unfiltered workflow-run pagination is not subject to that search cap, but remains subject to the 100-page budget.
+- A source-level `retry_after_at` preserves GitHub's upstream cooldown even after a job is dead-lettered; manual Sync cannot bypass known deadlines. Observed rate-limit deadlines are persisted monotonically without requiring the current lease, and successful syncs cannot clear deadlines learned after they started. A stale sync lease can reuse an elapsed known deadline only when no incomplete sync began after it; otherwise an unknown-deadline sentinel pauses the source and requires explicit operator review before retry. Queued or stale jobs with missing or malformed source references are dead-lettered before handler execution.
+- Artifact payloads are uploaded only after a durable 24-hour upload reservation is committed. Upload workers and final persistence lock reservation rows in sorted key order; cleanup locks expired reservations and checks metadata plus observation/outbox references across all tenants before deleting an object. Content-addressed objects shared by another tenant are retained. Legacy orphan objects created before reservation tracking are not discoverable by this sweep.
 - Repository branch bị force-push: invalidate edges gắn commit không còn reachable; không xóa lịch sử.
 - Service đổi tên: dùng `canonical ID` và alias versioning, không gộp tự động nếu ownership khác.
 - Data thiếu: trả `UNKNOWN` và list các source đang thiếu; không suy ra không có quan hệ.
@@ -72,7 +80,7 @@ Không áp TTL cố định cho mọi thứ. Ví dụ: ownership có thể tính
 
 ## 8. Query API
 
-`GET /world/assets?scope=...`, `GET /world/claims?subject=...&at=...`, `POST /world/impact-analysis`, `GET /world/coverage`, `GET /world/conflicts`, `GET /world/evidence/{id}`.
+V0 exposes `GET /v1/world/assets` and `GET /v1/world/claims?asset_id=...&include_superseded=...`. The target API remains `GET /world/assets?scope=...`, `GET /world/claims?subject=...&at=...`, `POST /world/impact-analysis`, `GET /world/coverage`, `GET /world/conflicts` and `GET /world/evidence/{id}`.
 
 Mọi truy vấn AI phải lọc `tenant, user_access, purpose, sensitivity`, trả bằng chứng gốc cùng timestamp. Truy vấn “dịch vụ nào phụ thuộc checkout” cần trả `confirmed`, `inferred`, `unknown` riêng. Không dùng một đoạn văn không thể xác minh làm nguồn chân lý.
 

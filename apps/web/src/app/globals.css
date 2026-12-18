@@ -283,6 +283,32 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .triage-actions button:disabled { cursor: not-allowed; opacity: .45; }
 .triage-complete { color: var(--muted); font-size: 9px; margin-top: 12px; }
 
+/* World model */
+.world-layout { align-items: start; display: grid; gap: 18px; grid-template-columns: minmax(270px, .78fr) minmax(0, 1.22fr); }
+.world-section-heading { margin: 0 0 13px; }
+.world-section-heading h2 { color: var(--ink); font-family: Manrope, sans-serif; font-size: 20px; font-weight: 800; letter-spacing: -.045em; margin: 0; }
+.world-asset-list, .world-claim-list { display: grid; gap: 10px; }
+.world-asset-card, .world-claim-card { background: rgba(16,20,30,.86); border: 1px solid var(--line); border-radius: 13px; min-width: 0; padding: 16px 17px; }
+.world-asset-top, .world-claim-top { align-items: center; display: flex; justify-content: space-between; }
+.world-asset-card h3, .world-claim-card h3 { color: var(--ink-soft); font-family: Manrope, sans-serif; font-size: 14px; font-weight: 800; letter-spacing: -.025em; margin: 13px 0 6px; overflow-wrap: anywhere; }
+.world-asset-ref { color: var(--muted); display: block; font-size: 9px; overflow-wrap: anywhere; }
+.world-asset-ref:hover, .world-evidence-row a:hover { color: var(--cyan); }
+.world-asset-facts { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px; }
+.world-asset-facts span { background: rgba(255,255,255,.035); border: 1px solid var(--line); border-radius: 6px; color: var(--muted); font-size: 8px; padding: 5px 7px; }
+.world-asset-footer { border-top: 1px solid var(--line); color: var(--ink-soft); display: flex; font-size: 9px; justify-content: space-between; margin-top: 14px; padding-top: 10px; }
+.world-asset-updated { color: var(--faint); display: block; font-size: 8px; margin-top: 7px; }
+.world-claim-top > span:first-child { color: var(--accent-strong); font-size: 9px; font-weight: 800; }
+.world-claim-card h3 { font-family: "DM Sans", sans-serif; font-size: 10px; letter-spacing: .02em; margin: 13px 0 7px; }
+.world-claim-value { background: rgba(104,220,241,.045); border: 1px solid rgba(104,220,241,.12); border-radius: 8px; color: var(--cyan); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11px; overflow-wrap: anywhere; padding: 10px 11px; }
+.world-claim-meta { color: var(--faint); display: flex; flex-wrap: wrap; font-size: 8px; gap: 8px 16px; margin-top: 9px; }
+.world-claim-evidence { border-top: 1px solid var(--line); margin-top: 12px; }
+.world-evidence-row { align-items: center; border-bottom: 1px solid rgba(32,39,53,.65); display: flex; gap: 10px; justify-content: space-between; padding: 9px 0; }
+.world-evidence-row:last-child { border-bottom: 0; }
+.world-evidence-row > div { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; }
+.world-evidence-row strong { color: var(--muted); font-size: 8px; }
+.world-evidence-row span { color: var(--ink-soft); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.world-evidence-row a { color: var(--cyan); font-size: 8px; font-weight: 800; white-space: nowrap; }
+
 @media (max-width: 1180px) {
   .sidebar { width: 226px; }
   .shell-main { margin-left: 226px; }
@@ -305,6 +331,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   .hero-copy { max-width: 53%; padding-left: 29px; }
   .hero-copy h1 { font-size: 45px; }
   .dashboard-grid, .lower-grid { grid-template-columns: 1fr; }
+  .world-layout { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .sidebar { align-items: center; bottom: auto; flex-direction: row; height: 60px; justify-content: flex-start; padding: 9px 17px; position: sticky; top: 0; width: 100%; }
@@ -334,6 +361,7 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   .launch-orbit { right: -15%; }
   .launch-planet { right: 9%; }
   .data-page-header, .data-section-heading { align-items: flex-start; flex-direction: column; }
+  .world-asset-footer { flex-wrap: wrap; gap: 7px 14px; }
   .data-page-header h1 { font-size: 39px; }
   .source-card { align-items: flex-start; flex-direction: column; gap: 13px; }
   .source-card-meta { align-items: flex-start; text-align: left; }

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { ApiStatus } from "./api-status";
 
-type IconName = "grid" | "target" | "network" | "sparkles" | "rocket" | "shield" | "activity" | "settings";
+type IconName = "grid" | "target" | "network" | "sparkles" | "rocket" | "shield" | "activity" | "settings" | "box";
 
 function Icon({ name, size = 17 }: { name: IconName; size?: number }) {
   const shared = {
@@ -37,6 +37,8 @@ function Icon({ name, size = 17 }: { name: IconName; size?: number }) {
       return <svg {...shared}><path d="M3 12h4l2.1-6 4.1 12 2.2-6H21" /></svg>;
     case "settings":
       return <svg {...shared}><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M18.4 5.6 17 7M7 17l-1.4 1.4" /><circle cx="12" cy="12" r="3.5" /></svg>;
+    case "box":
+      return <svg {...shared}><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z" /><path d="m4.5 7.8 7.5 4.3 7.5-4.3M12 12.1V21M8 5.2l8 4.5" /></svg>;
   }
 }
 
@@ -48,7 +50,8 @@ const groups = [
   {
     label: "INTELLIGENCE",
     items: [
-      { label: "Goals", href: "#", icon: "target" as const, soon: true },
+      { label: "Goals", href: "/goals", icon: "target" as const },
+      { label: "World Model", href: "/world", icon: "box" as const },
       { label: "Sources", href: "/sources", icon: "network" as const },
       { label: "Opportunities", href: "/opportunities", icon: "sparkles" as const },
     ],
@@ -56,7 +59,11 @@ const groups = [
   {
     label: "EXECUTION",
     items: [
-      { label: "Missions", href: "#", icon: "rocket" as const, soon: true },
+      { label: "Portfolio", href: "/portfolio", icon: "activity" as const },
+      { label: "Missions", href: "/missions", icon: "rocket" as const },
+      { label: "Approvals", href: "/approvals", icon: "shield" as const },
+      { label: "Governance", href: "/governance", icon: "settings" as const },
+      { label: "Providers", href: "/providers", icon: "settings" as const },
       { label: "Evidence", href: "/evidence", icon: "shield" as const },
     ],
   },
@@ -64,9 +71,16 @@ const groups = [
 
 function currentLabel(pathname: string): string {
   if (pathname === "/") return "Overview";
+  if (pathname.startsWith("/goals")) return "Goals";
+  if (pathname.startsWith("/world")) return "World Model";
   if (pathname.startsWith("/sources")) return "Sources";
   if (pathname.startsWith("/evidence")) return "Evidence";
   if (pathname.startsWith("/opportunities")) return "Opportunities";
+  if (pathname.startsWith("/portfolio")) return "Portfolio";
+  if (pathname.startsWith("/missions")) return "Missions";
+  if (pathname.startsWith("/approvals")) return "Approvals";
+  if (pathname.startsWith("/governance")) return "Governance";
+  if (pathname.startsWith("/providers")) return "Providers";
   return "Control room";
 }
 
@@ -84,8 +98,7 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
         <div className="workspace-switcher">
           <span className="workspace-avatar">A</span>
-          <span className="workspace-copy"><strong>My workspace</strong><small>Local / shadow mode</small></span>
-          <span className="workspace-chevron">⌄</span>
+          <span className="workspace-copy"><strong>Engineering workspace</strong><small>Access controlled</small></span>
         </div>
 
         <nav aria-label="Main navigation" className="navigation">
@@ -108,17 +121,17 @@ export function WorkspaceShell({ children }: { children: ReactNode }) {
 
         <div className="sidebar-spacer" />
         <div className="sidebar-status-card">
-          <div className="sidebar-status-top"><span className="status-pulse" /> SYSTEM ONLINE <span className="sidebar-status-icon"><Icon name="activity" size={14} /></span></div>
-          <strong>Shadow mode is active</strong>
-          <span>Read-only observation across your engineering world.</span>
+          <div className="sidebar-status-top">AUTHORITY BOUNDARY <span className="sidebar-status-icon"><Icon name="activity" size={14} /></span></div>
+          <strong>Evidence before action</strong>
+          <span>Mission execution requires current scope, policy, budget and independent verification.</span>
         </div>
-        <div className="sidebar-footer"><span><i /> LOCAL ENVIRONMENT</span><b>v0.1</b></div>
+        <div className="sidebar-footer"><span>CONTROL PLANE</span><b>v0.1</b></div>
       </aside>
 
       <div className="shell-main">
         <header className="topbar">
           <div className="breadcrumb"><span>AEO / CONTROL ROOM</span><b>/</b> {label}</div>
-          <div className="topbar-actions"><div className="topbar-live"><i /> LIVE</div><div className="topbar-divider" /><ApiStatus /><button aria-label="Settings" className="icon-button" type="button"><Icon name="settings" size={16} /></button></div>
+          <div className="topbar-actions"><ApiStatus /><Link aria-label="Provider settings" className="icon-button" href="/providers"><Icon name="settings" size={16} /></Link></div>
         </header>
         <div className="shell-content">{children}</div>
       </div>

@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { readObserver } from "@/lib/observer-read";
 
 export const dynamic = "force-dynamic";
 
@@ -15,18 +16,8 @@ type Observation = {
 };
 
 async function loadEvidence(): Promise<Observation[] | null> {
-  const apiBaseUrl = process.env.AEO_API_INTERNAL_URL ?? "http://127.0.0.1:8100";
-  try {
-    const response = await fetch(new URL("/v1/observations?limit=100", apiBaseUrl), {
-      cache: "no-store",
-      signal: AbortSignal.timeout(4_000),
-    });
-    if (!response.ok) return null;
-    const body = await response.json();
-    return body.observations as Observation[];
-  } catch {
-    return null;
-  }
+  const body = await readObserver<{ observations: Observation[] }>("/v1/observations?limit=100");
+  return body?.observations ?? null;
 }
 
 function formatDate(value: string | null): string {
@@ -50,9 +41,9 @@ export default async function EvidencePage() {
       </header>
 
       {observations === null ? (
-        <section className="data-empty-state"><h2>Evidence store unavailable</h2><p>Start the local API and database, then reload this page.</p></section>
+        <section className="data-empty-state"><h2>Evidence store unavailable</h2><p>Check your authenticated session and service availability, then reload this page.</p></section>
       ) : observations.length === 0 ? (
-        <section className="data-empty-state"><h2>No observations yet</h2><p>Connect the read-only GitHub credential and run the first repository sync.</p><Link className="primary-action inline-action" href="/sources">Open connected sources</Link></section>
+        <section className="data-empty-state"><h2>No visible observations</h2><p>No evidence is currently available in your authorized scope.</p><Link className="primary-action inline-action" href="/sources">Open connected sources</Link></section>
       ) : (
         <section className="evidence-list">
           <div className="evidence-list-heading"><strong>{observations.length} latest observations</strong><span>Sorted by ingestion time</span></div>

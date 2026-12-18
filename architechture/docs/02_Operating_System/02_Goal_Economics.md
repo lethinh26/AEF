@@ -68,3 +68,41 @@ Hai goals cùng cần một migration DB khác nhau: scheduler không tự merge
 - `regression_cost_30d`, `capability_maintenance_cost`, `approval_wait_time`.
 
 Mọi báo cáo phải chia theo loại task/độ khó/project, tránh so sánh sai. Không dùng giá trị kinh tế ước đoán để khẳng định đã tạo ROI thật.
+
+## 9. Verified implementation boundary (2026-11-27)
+
+The owner-only, read-only `GET /v1/goals/{goal_id}/economics` endpoint and Goal
+detail accounting panel project the current UTC reservation month from the
+actual PostgreSQL goal-month account. They count each reservation once rather
+than summing the same charge across tenant, goal and mission accounts.
+
+- Tenant-first transactional locking, active membership, exact goal ownership,
+  and locked live asset ACLs for both the current and account-pinned charter
+  prevent historical scope leakage. A charter mismatch is explicitly reported;
+  the view does not re-provision or grant spending authority.
+- The projection reconciles every reserved/spent hard unit with the reservation
+  rows and fails closed on inconsistent or over-limit populations. No account
+  means unknown usage, not a zero bill. The supported population is bounded at
+  10,000 rows; there is no truncated financial total.
+- Measured-flagged charges and conservative unmeasured charges are separated.
+  Started, unreconciled holds are separate from unstarted holds, including
+  expired starts. An overrun and negative remaining capacity remain visible;
+  nothing is refunded or unblocked by reading the report. Integer micro-USD
+  and resource totals are serialized exactly as decimal strings.
+- New provider start/settlement audit receipts retain price version, both
+  configured unit prices and configured-model digest, self-reported usage
+  estimate (or null), conservative charge method, and elapsed time. Neither
+  self-reported usage nor a measured flag establishes a verified invoice.
+
+Evidence: 21 PostgreSQL economics/budget tests passed, including four new
+economics cases (count-once, actual HTTP/ACL denial, missing/inconsistent
+account, overrun, historical charter revocation); six native-runtime PG
+tests passed, including pinned cost audit assertions. Web typecheck, lint,
+build and all 11 proxy tests passed. Controlled settlements and provider
+responses are synthetic, not real invoices.
+
+Remaining: historical monthly aggregation across versions, independent
+invoice reconciliation, measured compute/storage/CI/human/maintenance costs,
+attention and risk accounting, calibration, causal outcome valuation,
+counterfactuals and real cost-per-verified-outcome. No ROI or production
+economics acceptance is asserted.

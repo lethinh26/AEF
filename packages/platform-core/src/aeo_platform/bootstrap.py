@@ -1,3 +1,4 @@
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from sqlalchemy import select
@@ -11,6 +12,14 @@ REPOSITORY_DISPLAY_NAMES = {
     "lethinh26/Clucky": "Clucky",
     "lethinh26/Llms-System": "New-API",
 }
+
+
+def merge_github_asset_metadata(
+    existing: dict[str, Any] | None, external_id: str
+) -> dict[str, Any]:
+    metadata = dict(existing or {})
+    metadata.update({"provider": "github", "external_id": external_id})
+    return metadata
 
 
 def parse_repository_slug(value: str) -> tuple[str, str]:
@@ -70,7 +79,7 @@ async def ensure_configured_github_sources(session: AsyncSession) -> list[Source
             await session.flush()
         else:
             asset.name = display_name
-            asset.metadata_json = {"provider": "github", "external_id": external_id}
+            asset.metadata_json = merge_github_asset_metadata(asset.metadata_json, external_id)
             asset.status = "active"
 
         connection = await session.scalar(

@@ -1,20 +1,8 @@
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import urlparse
 
-SECRET_ASSIGNMENT = re.compile(
-    r"(?i)(\b(?:api[_-]?key|access[_-]?token|token|secret|password|authorization)\b\s*[:=]\s*)"
-    r"([^\s,;]+)"
-)
-GITHUB_TOKEN = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")
-BEARER_TOKEN = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]{12,}")
-COMMON_SECRET = re.compile(
-    r"\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}|"
-    r"AIza[0-9A-Za-z_-]{35})\b"
-)
-EMAIL_ADDRESS = re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.IGNORECASE)
+from aeo_contracts.redaction import DEFAULT_REDACTOR, Redactor, safe_github_evidence_url
 
 
 @dataclass(frozen=True)
@@ -44,21 +32,32 @@ def parse_timestamp(value: str | None) -> datetime | None:
 def sanitize_text(value: str | None, *, limit: int = 4_000) -> str:
     if not value:
         return ""
-    sanitized = SECRET_ASSIGNMENT.sub(r"\1[REDACTED]", value)
-    sanitized = GITHUB_TOKEN.sub("[REDACTED_TOKEN]", sanitized)
-    sanitized = BEARER_TOKEN.sub("Bearer [REDACTED]", sanitized)
-    sanitized = COMMON_SECRET.sub("[REDACTED_SECRET]", sanitized)
-    sanitized = EMAIL_ADDRESS.sub("[REDACTED_EMAIL]", sanitized)
-    return sanitized[:limit]
+    return DEFAULT_REDACTOR.text(value)[:limit]
 
 
-def _github_url(value: str | None) -> str | None:
-    if not value:
-        return None
-    parsed = urlparse(value)
-    if parsed.scheme == "https" and parsed.hostname == "github.com":
-        return value[:1024]
-    return None
+def _github_url(value: str | None, redactor: Redactor = DEFAULT_REDACTOR) -> str | None:
+    return safe_github_evidence_url(value, redactor)
+
+
+def redact_observation(
+    record: NormalizedObservation, redactor: Redactor
+) -> NormalizedObservation:
+    """Central ingress pass, before hashing or any materialized world update."""
+    if redactor.text(record.source_event_id) != record.source_event_id:
+        raise ValueError("Sensitive source event identity rejected")
+    payload = redactor.document(record.payload)
+    if "html_url" in payload:
+        payload["html_url"] = _github_url(record.payload.get("html_url"), redactor)
+    return NormalizedObservation(
+        source_event_id=record.source_event_id,
+        event_type=record.event_type,
+        title=redactor.text(record.title),
+        summary=redactor.text(record.summary),
+        external_url=_github_url(record.external_url, redactor),
+        occurred_at=record.occurred_at,
+        classification=record.classification,
+        payload=payload,
+    )
 
 
 def _labels(item: dict[str, Any]) -> list[str]:
@@ -231,7 +230,7 @@ def normalize_workflow_run(
         "html_url": _github_url(item.get("html_url")),
     }
     return NormalizedObservation(
-        source_event_id=f"workflow_run:{run_id}:{attempt}",
+        source_event_id=f"workflow_run:{run_id}:{attempt}:{updated_at or 'unknown'}",
         event_type="github.workflow_run.observed",
         title=f"{name} · {conclusion}",
         summary=(
