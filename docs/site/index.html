@@ -3,261 +3,196 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#080c14">
-  <meta name="description" content="AEO là gì? Tìm hiểu vai trò của nhà máy phần mềm AEF trong một tổ chức kỹ thuật tự chủ và những gì GitHub Shadow Observer đã làm được.">
+  <meta name="description" content="AEO theo dõi các lượt chạy trên GitHub Actions. Xem cách nhóm của bạn có thể phát hiện lỗi CI lặp lại, kiểm tra nhật ký và ghi lại quyết định xử lý.">
   <title>AEO — Autonomous Engineering Organization</title>
+  <link rel="icon" href="factory.svg">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=Geist+Mono:wght@500&amp;display=swap">
   <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&amp;family=Geist+Mono:wght@500&amp;family=Newsreader:ital,opsz,wght@1,60,500&amp;display=swap">
 </head>
-<body>
-  <a class="skip" href="#main">Bỏ qua điều hướng</a>
-  <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" aria-hidden="true" style="position:absolute">
-    <symbol id="arrow" viewBox="0 0 24 24">
-      <path d="M5 12h14m-7-7 7 7-7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-    </symbol>
-  </svg>
-  <main>
-    <section class="hero" id="vision" aria-labelledby="title">
-      <header class="wrap">
-        <a class="brand" href="#vision" aria-label="AEO — Trang chủ">
-          <svg width="42" height="36" viewBox="0 0 42 36" aria-hidden="true">
-            <path fill="white" d="M0 34 18 2h7L7 34zm11 0 4-7h17l4 7z"/>
-            <path fill="#09d4f4" d="m27 6 15 28h-8L23 13z"/>
-          </svg>
-          AEO
-        </a>
-        <nav aria-label="Điều hướng chính">
-          <a href="#vision">Tầm nhìn</a>
-          <a href="#organization">Tổ chức</a>
-          <a href="#factory">Nhà máy</a>
-          <a href="#solutions">Ứng dụng</a>
-          <a href="#status">Lộ trình</a>
-        </nav>
-        <a class="source external" href="guide.html">
-          Tài liệu <svg aria-hidden="true"><use href="#arrow"/></svg>
-        </a>
-      </header>
-      <div class="intro wrap" id="main" tabindex="-1">
-        <p class="label" lang="en">Autonomous Engineering Organization</p>
-        <h1 id="title" lang="en">Beyond AI Coding.<br><span>Towards Autonomous<br>Engineering.</span></h1>
-        <p class="lead">AEO hướng tới một tổ chức kỹ thuật tự chủ bằng AI, nơi một cá nhân có thể xây dựng SaaS đầu tiên và doanh nghiệp có thể điều phối nhiều dự án phần mềm. Con người đặt mục tiêu và giới hạn.</p>
+<body class="home">
+  <a class="skip" href="#main">Đến nội dung</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#vision" aria-label="AEO — Trang chủ"><img src="factory.svg" width="32" height="32" alt="">AEO</a>
+      <nav aria-label="Điều hướng chính">
+        <a href="#organization">Cách hoạt động</a>
+        <a href="#factory">Ví dụ SaaS</a>
+        <a href="#status">Lộ trình</a>
+      </nav>
+      <a class="repo" href="https://github.com/lethinh26/AEF">GitHub ↗︎</a>
+      <a data-slot="button" href="guide.html">Tài liệu</a>
+    </div>
+  </header>
+  <main id="main" tabindex="-1">
+    <section id="vision" class="wrap split hero" aria-labelledby="title">
+      <div>
+        <p class="eyebrow"><span data-slot="badge">V0</span> GitHub Observer <span aria-hidden="true">/</span> Chỉ đọc</p>
+        <h1 id="title">Phát hiện lỗi CI<br><em>lặp lại trên GitHub</em></h1>
+        <p class="lead">AEO theo dõi kết quả kiểm tra tự động trên GitHub Actions. Khi một quy trình gặp lỗi ở 3 lượt chạy khác nhau trong 7 ngày, AEO gom cả ba vào một đề xuất. Các lượt chạy không cần liên tiếp.</p>
         <div class="actions">
-          <a class="button primary" href="#organization">Khám phá AEO <svg aria-hidden="true"><use href="#arrow"/></svg></a>
-          <a class="button" href="guide.html">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
-              <path d="M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/>
-            </svg>
-            Đọc tài liệu
-          </a>
+          <a data-slot="button" href="guide.html#setup">Chạy thử trên máy <span aria-hidden="true">→</span></a>
+          <a data-slot="button" data-variant="outline" href="#evidence">Xem ví dụ</a>
         </div>
       </div>
-      <img class="factory" src="factory.svg" width="1000" height="840" alt="" fetchpriority="high">
-      <div class="legend wrap">
-        <a href="#shift"><svg aria-hidden="true"><use href="#arrow"/></svg> Cuộn để khám phá</a>
-        <span>Hình 01 <b>/</b> Mô phỏng nhà máy AEF</span>
-      </div>
-    </section>
-
-    <section class="chapter wrap" id="shift" aria-labelledby="shift-title">
-      <p class="label">02 / Tầm nhìn 5–10 năm</p>
-      <h2 id="shift-title">Ai chọn việc tiếp theo?</h2>
-      <p>Viết mã chỉ là một phần của công việc. Chọn từng mốc để xem trách nhiệm thay đổi ra sao, từ một câu lệnh đến một mục tiêu dài hạn. Đây là hướng nghiên cứu, không phải lịch phát hành.</p>
-      <div class="timeline">
-        <details open>
-          <summary>Trợ lý</summary>
-          <p>Bạn chỉ ra hàm cần sửa. AI gợi ý cách viết và bạn kiểm tra từng thay đổi.</p>
-        </details>
-        <details>
-          <summary>Agent</summary>
-          <p>Bạn giao một lỗi đã xác định. Agent tìm chỗ cần sửa, tạo bản vá và báo kết quả kiểm thử.</p>
-        </details>
-        <details>
-          <summary>Nhà máy AEF</summary>
-          <p>Bạn giao yêu cầu và tiêu chí nghiệm thu. AEF tổ chức một quy trình có thể lặp lại từ đặc tả đến bản bàn giao.</p>
-        </details>
-        <details>
-          <summary>Tổ chức AEO</summary>
-          <p>Bạn giao mục tiêu, ngân sách và giới hạn. AEO quan sát hệ thống, chọn việc đáng làm và kiểm tra tác động sau thay đổi.</p>
-        </details>
-      </div>
-    </section>
-
-    <section class="dark" id="organization" aria-labelledby="organization-title">
-      <div class="story wrap">
-        <div>
-          <p class="label">03 / Sơ đồ AEO · Thiết kế</p>
-          <h2 id="organization-title">Sáu năng lực.<br>Một mục tiêu.</h2>
-          <p>AEF là năng lực sản xuất phần mềm cốt lõi của AEO. Con người đặt mục tiêu, giới hạn chi phí và có thể thu hồi quyền bất cứ lúc nào. Chọn một khâu trên sơ đồ để theo dõi đường đi của bằng chứng.</p>
-          <a class="read" href="guide.html#control">Quyền hạn của agent →</a>
-        </div>
-        <div class="map" role="group" aria-label="Vòng hoạt động của AEO">
-          <svg viewBox="0 0 300 300" preserveAspectRatio="none" aria-hidden="true" fill="none">
-            <path d="M150 30 250 90V210L150 270 50 210V90Z" stroke="#5899ea" pathLength="1"/>
-            <path d="M150 30V270M50 90l200 120M50 210 250 90" stroke="#719ad3" stroke-dasharray="3 5"/>
+      <div class="sample" data-slot="card" role="group" aria-labelledby="workflow">
+        <div class="row">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <rect x="2" y="2" width="8" height="8" rx="2"/><rect x="14" y="14" width="8" height="8" rx="2"/><path d="M6 10v5q0 3 3 3h5"/>
           </svg>
-          <strong>Con người<br>quản trị</strong>
+          <div><strong id="workflow">checkout-tests</strong><small>booking-app · 7 ngày qua</small></div>
+          <span data-slot="badge">Mô phỏng</span>
+        </div>
+        <label class="rerun"><input type="checkbox" role="switch" data-slot="switch" aria-controls="runs decision">#184 chạy lại thành công</label>
+        <div id="runs">
+          <svg class="graph" width="32" height="144" viewBox="0 0 32 144" aria-hidden="true" fill="white" stroke="currentColor" stroke-width="2">
+            <path d="M7 0v144M7 120c0-23 18-14 18-36V72" fill="none"/>
+            <circle cx="7" cy="24" r="5"/><circle cx="25" cy="72" r="5"/><circle cx="7" cy="120" r="5"/>
+          </svg>
+          <div><b>#184</b> main <span class="failed">Thất bại</span><span class="passed">Đạt</span></div>
+          <div><b>#181</b> feat/payment <span class="failed">Thất bại</span></div>
+          <div><b>#178</b> main <span class="failed">Thất bại</span></div>
+        </div>
+        <div id="decision" role="status">
+          <p><strong>3 lượt gặp lỗi · 1 đề xuất</strong>AEO nhóm theo kho mã và quy trình, kể cả khi các lượt chạy ở hai nhánh khác nhau.</p>
+          <p><strong>2 lượt gặp lỗi · Không tạo đề xuất mới</strong>AEO chỉ tính kết quả mới nhất của #184. Nếu đã có đề xuất chờ duyệt, AEO vẫn có thể giữ lại.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="organization" class="band" aria-labelledby="organization-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Control Center · Opportunities</p>
+          <h2 id="organization-title">Xem lại từng lượt chạy</h2>
+          <p>Trong <b>Opportunities</b>, mỗi đề xuất liệt kê các lượt chạy liên quan. Nếu có liên kết <b>Open ↗︎</b>, bạn có thể dùng nó để đọc nhật ký trên GitHub và so sánh bước gặp lỗi ở từng lượt.</p>
+          <p>Ghi việc bạn định làm vào <b>Review note</b> rồi chọn <b>Accept</b>. Thao tác này chỉ ghi nhận quyết định điều tra. AEO không sửa mã hay mở pull request.</p>
+          <a class="link" href="guide.html#review">Hướng dẫn duyệt đề xuất →</a>
+        </div>
+        <div class="stages" role="group" aria-label="Sáu bước trong thiết kế AEO">
           <input type="radio" name="capability" id="observe" aria-describedby="signals" checked>
           <label for="observe">Quan sát</label>
-          <p id="signals">AEO chuyển tín hiệu từ kho mã và hệ thống kiểm tra tự động sang khâu phân tích, kèm nguồn và thời điểm để đối chiếu.</p>
+          <p id="signals"><b>V0 · Sources và Evidence</b>Chọn kho mã trong cấu hình. Sau khi đồng bộ, bạn có thể xem tên quy trình, nhánh, thời điểm và kết quả của từng lượt chạy.</p>
           <input type="radio" name="capability" id="analyze" aria-describedby="findings">
           <label for="analyze">Phân tích</label>
-          <p id="findings">AEO gom tín hiệu liên quan thành nhận định và chuyển cả những giả thuyết chưa loại trừ cho bên ra quyết định.</p>
+          <p id="findings"><b>V0 · Cách đếm lượt</b>Chạy lại #184 ba lần vẫn chỉ tính là một lượt. AEO dùng kết quả mới nhất và không suy đoán nguyên nhân.</p>
           <input type="radio" name="capability" id="decide" aria-describedby="choices">
           <label for="decide">Quyết định</label>
-          <p id="choices">AEO so sánh tác động dự kiến với rủi ro và chi phí. Chỉ nhiệm vụ được cấp quyền mới tới AEF. Nếu thiếu bằng chứng, AEO có thể tiếp tục quan sát.</p>
+          <p id="choices"><b>V0 · Opportunities</b>Chọn Accept để nhận điều tra, Defer để xem sau hoặc Reject để từ chối. Ghi lý do để đồng nghiệp biết bạn đã xem xét những gì.</p>
           <input type="radio" name="capability" id="produce" aria-describedby="delivery">
-          <label for="produce">Sản xuất · AEF</label>
-          <p id="delivery">AEF nhận nhiệm vụ đã duyệt, tạo bản sửa và gửi cả bản sửa lẫn kết quả chạy thử cho bên kiểm chứng độc lập. <a href="#factory">Thử một tình huống →</a></p>
+          <label for="produce">Sửa mã</label>
+          <p id="delivery"><b>Cần cấu hình riêng</b>Để giao nhiệm vụ sửa mã, người vận hành phải cài riêng tiến trình thực thi, giới hạn kho mã, ngân sách và môi trường chạy.</p>
           <input type="radio" name="capability" id="verify" aria-describedby="verdict">
           <label for="verify">Kiểm chứng</label>
-          <p id="verdict">Bên kiểm chứng đối chiếu sản phẩm với tiêu chí nghiệm thu độc lập. Kết quả không đạt được trả về AEF cùng bằng chứng để sửa lại.</p>
+          <p id="verdict"><b>Cần cấu hình riêng</b>Agent viết mã không được sửa bộ kiểm thử dùng để nghiệm thu. Trạng thái <code>READY_TO_DELIVER</code> nghĩa là bản sửa đã sẵn sàng bàn giao, chưa triển khai.</p>
           <input type="radio" name="capability" id="learn" aria-describedby="transfer">
           <label for="learn">Cải tiến</label>
-          <p id="transfer">Nhóm thử lại bài học trên dự án mới. Kết quả trở thành dữ liệu cho vòng quan sát tiếp theo, kể cả khi cách làm cũ không còn hiệu quả.</p>
+          <p id="transfer"><b>Đang nghiên cứu</b>Nhóm phát triển thử lại cách sửa cũ trên một dự án khác, rồi so sánh số lỗi mới, thời gian và chi phí.</p>
         </div>
       </div>
     </section>
 
-    <section class="story wrap" id="factory" aria-labelledby="case">
+    <section class="wrap split chapter" aria-labelledby="evidence">
       <div>
-        <p class="label">04 / Nhà máy AEF · Mô phỏng</p>
-        <h2 id="case">Hai khách đặt.<br>Chỉ còn một phòng.</h2>
-        <p>Hai khách đặt phòng cuối cùng trên ứng dụng của một khách sạn. Cả hai đều nhận được xác nhận. Nếu chủ khách sạn muốn ngăn lỗi này tái diễn, AEO và AEF sẽ làm gì?</p>
-        <div class="replay" role="group" aria-label="So sánh ba lần kiểm thử mô phỏng">
-          <input type="radio" name="trial" id="initial" aria-describedby="duplicate" checked>
-          <label for="initial">Ban đầu</label>
-          <p id="duplicate"><strong>Không đạt · 2 xác nhận, 2 lần thu tiền</strong>Hai khách cùng nhận được phòng cuối. AEF cần tái hiện lỗi trước khi sửa.</p>
-          <input type="radio" name="trial" id="partial" aria-describedby="overcharge">
-          <label for="partial">Bản sửa 1</label>
-          <p id="overcharge"><strong>Không đạt · 1 xác nhận, 2 lần thu tiền</strong>Chỉ khách đầu tiên nhận phòng nhưng cả hai bị trừ tiền. Bên kiểm chứng trả bản sửa về AEF.</p>
-          <input type="radio" name="trial" id="corrected" aria-describedby="accepted">
-          <label for="corrected">Bản sửa 2</label>
-          <p id="accepted"><strong>Đạt ca thử · 1 xác nhận, 1 lần thu tiền</strong>Khách có phòng trả tiền. Khách còn lại nhận thông báo hết phòng và không bị trừ tiền. Bản sửa chờ người duyệt.</p>
-        </div>
-      </div>
-      <div class="pipeline">
-        <details name="step" open>
-          <summary>01 · Giao nhiệm vụ</summary>
-          <p>AEO đối chiếu hai xác nhận với lịch phòng và xin phép điều tra. Chủ khách sạn cho phép sửa trên nhánh thử nghiệm, không thay đổi đơn thật.</p>
-        </details>
-        <details name="step">
-          <summary>02 · Chốt tiêu chí nghiệm thu</summary>
-          <p>Nhà máy phần mềm AEF (AI Engineering Factory) ghi rõ: chỉ một lượt đặt thành công, người còn lại nhận thông báo hết phòng và không bị trừ tiền.</p>
-        </details>
-        <details name="step">
-          <summary>03 · Tái hiện và sửa lỗi</summary>
-          <p>Trong môi trường cô lập, AEF gửi hai yêu cầu đồng thời và tái hiện lỗi. Bản sửa gộp thao tác kiểm tra và giữ phòng vào cùng một giao dịch.</p>
-        </details>
-        <details name="step">
-          <summary>04 · Kiểm chứng độc lập</summary>
-          <p>Bộ kiểm thử riêng gửi yêu cầu từ hai thiết bị. Nếu cả hai khách đều bị tính phí, bản sửa bị loại ngay cả khi chỉ có một phiếu xác nhận.</p>
-        </details>
-        <details name="step">
-          <summary>05 · Bàn giao bằng chứng</summary>
-          <p>Người duyệt nhận bản sửa, kết quả trước và sau cùng các trường hợp chưa kiểm tra. Con người quyết định phát hành; AEO tiếp tục quan sát lượt đặt trùng.</p>
-        </details>
-      </div>
-    </section>
-
-    <section class="analysis" aria-labelledby="evidence">
-      <div class="chapter wrap">
-        <p class="label">05 / Từ dữ liệu đến quyết định · Mô phỏng</p>
-        <h2 id="evidence">Ba lần lỗi có đủ để sửa mã?</h2>
-        <div class="flow">
-          <div><h3>Đã quan sát</h3><p>Cùng một quy trình kiểm tra phần mềm thất bại ba lần trong bảy ngày.</p></div>
-          <div><h3>Chưa xác định</h3><p>Nguyên nhân có thể là mã mới, dữ liệu thử hoặc chính môi trường kiểm tra.</p></div>
-          <div><h3>Đề xuất</h3><p>Kiểm tra bằng chứng trước khi sửa. Có lý do để điều tra, chưa có lý do để thay đổi mã.</p></div>
-        </div>
-        <a class="read" href="guide.html#review">Cách đánh giá đề xuất trong V0 →</a>
-      </div>
-    </section>
-
-    <section class="story wrap" aria-labelledby="evolution">
-      <div>
-        <p class="label">06 / Cải tiến · Nghiên cứu</p>
-        <h2 id="evolution">Từ phòng cuối đến vé cuối.</h2>
-        <p>Liệu cách chống đặt trùng phòng cũng giúp bán chiếc vé cuối cùng của một buổi diễn? Chưa thể kết luận chỉ vì bản sửa đầu tiên đã thành công.</p>
-      </div>
-      <ol>
-        <li><h3>Rút ra điều kiện</h3><p>Hai yêu cầu cạnh tranh cho cùng một chỗ. Chỉ một yêu cầu được phép hoàn tất.</p></li>
-        <li><h3>Thử trên dự án khác</h3><p>So sánh hai lần xử lý bài toán bán vé với cùng mô hình và ngân sách, chỉ một lần được dùng bài học từ khách sạn.</p></li>
-        <li><h3>Giữ lại hoặc loại bỏ</h3><p>Nếu cách làm cũ tạo lỗi mới hoặc không cải thiện kết quả, không đưa nó vào thư viện chung. <a class="read" href="guide.html#research">Xem cách đánh giá →</a></p></li>
-      </ol>
-    </section>
-
-    <section class="dark" id="solutions" aria-labelledby="solutions-title">
-      <div class="story wrap">
-        <div>
-          <p class="label">07 / Ứng dụng · Tầm nhìn</p>
-          <h2 id="solutions-title">Từ ý tưởng đầu tiên tới cả đội kỹ thuật.</h2>
-          <p>Một chủ khách sạn muốn thay sổ đặt phòng bằng ứng dụng. Khi khách sạn thứ hai muốn dùng chung phần mềm, điều gì phải thay đổi?</p>
-          <a class="read" href="guide.html#saas">Từ sổ đặt phòng đến SaaS →</a>
-        </div>
-        <div>
-          <details name="audience" open>
-            <summary>Người chưa biết lập trình</summary>
-            <p>Bạn mô tả quy tắc nhận khách bằng ngôn ngữ hàng ngày. AEO hỏi lại cách xử lý hủy phòng và giúp bạn kiểm tra một nguyên mẫu trước khi xây dựng.</p>
-          </details>
-          <details name="audience">
-            <summary>Nhà sáng lập SaaS</summary>
-            <p>Biến ứng dụng của một khách sạn thành dịch vụ nhiều khách sạn thuê chung. Điều kiện nghiệm thu quan trọng: mỗi khách sạn chỉ thấy dữ liệu của mình.</p>
-          </details>
-          <details name="audience">
-            <summary>Lập trình viên</summary>
-            <p>Giao nhiệm vụ tái hiện lỗi đặt trùng trên nhánh thử. Nhận lại bản sửa kèm bằng chứng để đánh giá thay vì phải đọc lại toàn bộ phiên làm việc của AI.</p>
-          </details>
-          <details name="audience">
-            <summary>Công ty phát triển phần mềm</summary>
-            <p>So sánh mức độ khẩn cấp giữa dự án của nhiều khách hàng, giữ riêng dữ liệu, quyền truy cập và ngân sách của từng dự án.</p>
-          </details>
-          <details name="audience">
-            <summary>Doanh nghiệp</summary>
-            <p>Giao mục tiêu giảm lỗi đặt chỗ cho hai đội phụ trách phòng và thanh toán. Mỗi đội chỉ được sửa phần mềm thuộc phạm vi của mình. <a class="read" href="guide.html#teams">Xem cách hai đội phối hợp →</a></p>
-          </details>
-        </div>
-      </div>
-    </section>
-
-    <section class="story wrap" id="status" aria-labelledby="observer">
-      <div>
-        <p class="label">08 / Đã triển khai · Mặc định chỉ đọc GitHub</p>
-        <h2 id="observer" lang="en">GitHub Shadow Observer</h2>
-        <p>Khi cùng một quy trình CI trong một kho mã có ít nhất ba lượt chạy riêng biệt thất bại trong bảy ngày, bộ quan sát có thể đề xuất điều tra. Chọn Accept không tạo nhiệm vụ hay cấp quyền sửa mã.</p>
-        <a class="read" href="guide.html#setup">Chạy thử V0 trên máy →</a>
+        <p class="eyebrow">Ví dụ · booking-app</p>
+        <h2 id="evidence">Hai trong ba lượt gặp lỗi trên nhánh chính</h2>
       </div>
       <div>
-        <h3>Các mốc cần chứng minh</h3>
-        <dl>
-          <dt>Foundation → Shadow Brain · Hiện tại</dt>
-          <dd>Đã có nền tảng và bộ quan sát. Cần đo tỷ lệ đề xuất đáng điều tra so với cảnh báo nhiễu.</dd>
-          <dt>Bounded Autonomy · Cần cấu hình riêng</dt>
-          <dd>Đã có cơ chế giới hạn quyền, ngân sách và kiểm chứng độc lập cho từng nhiệm vụ. Chạy bộ quan sát không bật cơ chế thực thi. <a class="read" href="guide.html#missions">Khi nào AEO được hành động? →</a></dd>
-          <dt>Capability Evolution</dt>
-          <dd>Áp dụng được bài học trên dự án mới, có so sánh chi phí và chất lượng.</dd>
-          <dt>Autonomous Organization</dt>
-          <dd>Điều phối nhiều dự án theo mục tiêu dài hạn mà vẫn tôn trọng giới hạn của từng chủ sở hữu.</dd>
-        </dl>
+        <p>Bạn vừa sửa phần thanh toán thì <code>checkout-tests</code> báo lỗi ở lượt <code>#181</code> trên nhánh <code>feat/payment</code>. Đối chiếu trên GitHub, bạn thấy cả <code>#178</code> và <code>#184</code> trên <code>main</code> cũng gặp lỗi.</p>
+        <p>Nếu cả ba đều dừng ở bước cài thư viện thì chưa lượt nào chạy đến phần thanh toán. Bạn có thể ghi: “Kiểm tra vì sao máy chạy CI không tải được thư viện trước khi sửa mã.”</p>
+        <a class="link" href="guide.html#example">Xem đề xuất cho checkout-tests →</a>
       </div>
     </section>
 
-    <section class="analysis" id="docs" aria-labelledby="docs-title">
-      <div class="chapter wrap">
-        <p class="label">09 / Tài liệu</p>
-        <h2 id="docs-title">Bạn muốn bắt đầu từ đâu?</h2>
-        <div class="flow">
-          <a href="guide.html#example">Xem ví dụ V0 →</a>
-          <a href="guide.html#architecture">Khám phá kiến trúc →</a>
-          <a href="guide.html#api">Tra cứu API →</a>
+    <section id="factory" class="case" aria-labelledby="case">
+      <div class="wrap">
+        <p class="eyebrow">Mô phỏng · Phần mềm đặt phòng</p>
+        <h2 id="case">Hai khách cùng đặt phòng 101</h2>
+        <p>Chủ khách sạn báo: “Tối qua chỉ có một phòng trống. Sao cả hai khách đều nhận được xác nhận?” Xem hai bản sửa của AI Engineering Factory (AEF), bộ phận phát triển phần mềm của AEO. Chú ý số tiền mỗi khách phải trả.</p>
+        <div class="split">
+          <div class="replay" role="group" aria-label="So sánh ba phiên bản đặt phòng">
+            <input type="radio" name="trial" id="initial" aria-describedby="duplicate" checked>
+            <label for="initial">Ban đầu</label>
+            <p id="duplicate"><b>2 xác nhận · 2 lần thu tiền</b>An và Bình cùng đặt phòng 101 cho một đêm. Cả hai đều nhận được xác nhận và mỗi người bị trừ 850.000 đồng.</p>
+            <input type="radio" name="trial" id="partial" aria-describedby="overcharge">
+            <label for="partial">Bản sửa 1</label>
+            <p id="overcharge"><b>1 xác nhận · 2 lần thu tiền</b>Chỉ An nhận được xác nhận. Bình thấy thông báo hết phòng nhưng tài khoản vẫn bị trừ 850.000 đồng.</p>
+            <input type="radio" name="trial" id="corrected" aria-describedby="accepted">
+            <label for="corrected">Bản sửa 2</label>
+            <p id="accepted"><b>1 xác nhận · 1 lần thu tiền</b>An đặt được phòng và trả 850.000 đồng. Bình nhận thông báo hết phòng và không mất tiền.</p>
+          </div>
+          <div class="pipeline" data-slot="accordion">
+            <details name="step" open><summary>Yêu cầu của chủ khách sạn</summary><p>“Nếu hai người cùng đặt phòng cuối cùng, chỉ xác nhận cho một người và chỉ thu tiền của người đó.”</p></details>
+            <details name="step"><summary>Giới hạn khi thử</summary><p>Dùng hai tài khoản thử và cổng thanh toán giả lập. Không thay đổi đơn thật của khách.</p></details>
+            <details name="step"><summary>Cách AEF tái hiện lỗi</summary><p>Trên một nhánh riêng, AEF gửi hai yêu cầu cùng lúc. Cả hai đều thấy phòng trống trước khi hệ thống kịp lưu đơn đầu tiên.</p></details>
+            <details name="step"><summary>Vì sao bản sửa đầu chưa đạt</summary><p>Bộ kiểm thử độc lập đối chiếu từng đơn với giao dịch của chính khách đó. Bình không có đơn nhưng vẫn có giao dịch thu tiền.</p></details>
+            <details name="step"><summary>Việc cần duyệt trước khi phát hành</summary><p>Xem phần mã đã sửa, kết quả thử và các tình huống còn bỏ ngỏ, chẳng hạn khách hủy giữa lúc thanh toán.</p></details>
+          </div>
         </div>
       </div>
+    </section>
+
+    <section id="solutions" class="wrap split chapter" aria-labelledby="solutions-title">
+      <div>
+        <p class="eyebrow">Mô phỏng · Xây dựng SaaS</p>
+        <h2 id="solutions-title">Khách sạn thứ hai cũng có phòng 101</h2>
+        <p>Bạn muốn bán phần mềm cho nhiều khách sạn. Khi lễ tân khách sạn A hủy đơn, phòng 101 ở khách sạn B phải giữ nguyên trạng thái. Mỗi nhóm có một phần việc để kiểm tra quy tắc này.</p>
+        <a class="link" href="guide.html#saas">Xem cách xây dựng SaaS →</a>
+      </div>
+      <div data-slot="accordion">
+        <details name="audience" open><summary>Người làm sản phẩm</summary><p>Tạo hai khách sạn mẫu, mỗi nơi một phòng 101. Đặt cả hai cho cùng một đêm rồi hủy một đơn. Kiểm tra xem phòng nào được mở bán lại.</p></details>
+        <details name="audience"><summary>Lập trình viên</summary><p>Đăng nhập bằng tài khoản lễ tân B rồi mở đường dẫn tới đơn của A. Máy chủ phải từ chối cả việc xem lẫn hủy đơn.</p></details>
+        <details name="audience"><summary>Trưởng nhóm kỹ thuật</summary><p>Thêm tình huống trên vào quy trình kiểm tra tự động. Nếu quy trình liên tục gặp lỗi, dùng AEO V0 để xem lại các lượt chạy liên quan.</p></details>
+        <details name="audience"><summary>Đội phát triển cho nhiều khách hàng</summary><p>Giới hạn quyền truy cập kho mã và ngân sách theo từng hợp đồng. Nhân viên phụ trách A không được dùng dữ liệu của B để thử bản sửa.</p></details>
+        <details name="audience"><summary>Nhóm đặt phòng và nhóm thanh toán</summary><p>Mỗi nhóm chỉ sửa kho mã mình phụ trách. Trước khi bàn giao, cả hai cùng kiểm tra điều kiện “không có phòng thì không thu tiền”. <a href="guide.html#teams">Xem cách phối hợp</a>.</p></details>
+      </div>
+    </section>
+
+    <section class="wrap split chapter" aria-labelledby="evolution">
+      <div><p class="eyebrow">Đang nghiên cứu</p><h2 id="evolution">Từ phòng cuối cùng đến vé cuối cùng</h2></div>
+      <div>
+        <p>Hai người cùng mua chiếc vé cuối cho một chuyến xe. Kinh nghiệm sửa lỗi đặt trùng phòng có giúp AEF xử lý tình huống này nhanh hơn không?</p>
+        <p>Để so sánh, nhóm dự kiến thử hai lần trên cùng dự án bán vé, với cùng mô hình và ngân sách. Chỉ một lần được tham khảo cách sửa cũ. Nhóm sẽ đo thời gian, chi phí và số lỗi phát sinh.</p>
+        <a class="link" href="guide.html#research">Cách đánh giá kết quả →</a>
+      </div>
+    </section>
+
+    <section id="shift" class="band" aria-labelledby="shift-title">
+      <div class="wrap">
+        <p class="eyebrow">Tầm nhìn · Autonomous Engineering Organization</p>
+        <h2 id="shift-title">Giao việc phát triển phần mềm cho AI</h2>
+        <p>Chúng tôi đang xây dựng AEO, một tổ chức kỹ thuật tự chủ bằng AI. Bạn đặt mục tiêu, giới hạn chi phí và quyết định khi nào cần dừng. AEO điều phối công việc. AI Engineering Factory (AEF) là bộ phận viết mã, chạy thử và bàn giao phần mềm.</p>
+        <div class="timeline">
+          <details open><summary>Trợ lý lập trình</summary><p>Bạn mở hàm giữ phòng, trợ lý gợi ý cách kiểm tra phòng trống.</p></details>
+          <details><summary>Agent</summary><p>Bạn mô tả lỗi đặt trùng, agent tìm chỗ cần sửa và chạy lại kiểm thử.</p></details>
+          <details><summary>Nhà máy AEF</summary><p>Bạn chốt điều kiện nghiệm thu. AEF chuẩn bị bản sửa và chuyển cho một bên độc lập kiểm tra trước khi bàn giao.</p></details>
+          <details><summary>Tổ chức AEO</summary><p>Bạn giao mục tiêu giảm số đơn đặt trùng. AEO phối hợp các nhóm, giao việc cho AEF và theo dõi số đơn trùng sau khi phát hành.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section id="status" class="wrap split chapter" aria-labelledby="observer">
+      <div>
+        <p class="eyebrow">Lộ trình</p>
+        <h2 id="observer">Phạm vi của bản hiện tại</h2>
+        <p>Bạn có thể chạy AEO trên máy để theo dõi GitHub. Ví dụ đặt phòng minh họa cách giao việc và nghiệm thu. V0 chưa tự xây dựng và phát hành một ứng dụng SaaS hoàn chỉnh.</p>
+        <a class="link" href="guide.html#setup">Cài và chạy V0 trên máy →</a>
+      </div>
+      <dl>
+        <dt>Có sẵn · Theo dõi GitHub</dt><dd>Đọc kết quả GitHub Actions, phát hiện lỗi CI lặp lại và lưu quyết định của người duyệt.</dd>
+        <dt>Cần cấu hình riêng · Thực thi nhiệm vụ</dt><dd>Chạy từng nhiệm vụ trong môi trường cô lập với ngân sách và quyền truy cập riêng. <a href="guide.html#missions">Điều kiện thực thi</a>.</dd>
+        <dt>Đang nghiên cứu · Dùng lại cách sửa</dt><dd>Đánh giá hiệu quả trên dự án mà agent chưa từng xử lý.</dd>
+        <dt>Dài hạn · Điều phối nhiều dự án</dt><dd>Phân bổ công việc giữa các nhóm trong phạm vi từng chủ dự án cho phép.</dd>
+      </dl>
+    </section>
+
+    <section id="docs" class="wrap" aria-labelledby="docs-title">
+      <h2 id="docs-title"><a href="guide.html">Cẩm nang AEO →</a></h2>
+      <a href="guide.html#example">Ví dụ booking-app</a>
+      <a href="guide.html#architecture">Kiến trúc V0</a>
+      <a href="guide.html#api">Tra cứu API</a>
     </section>
   </main>
-
-  <footer class="wrap">
-    <strong lang="en">AEO · Autonomous Engineering Organization</strong>
-    <a class="external" href="https://github.com/lethinh26/AEF">Mã nguồn GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
-    <a class="top" href="#vision" aria-label="Về đầu trang"><svg aria-hidden="true"><use href="#arrow"/></svg></a>
-  </footer>
+  <footer class="wrap"><a href="https://github.com/lethinh26/AEF">Mã nguồn GitHub ↗</a><a href="#vision">Về đầu trang ↑</a></footer>
 </body>
 </html>
