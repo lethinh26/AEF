@@ -24,7 +24,7 @@ class Page(HTMLParser):
                 self.ids.add(value)
             if key in ("href", "src"):
                 self.links.append(value)
-            if key in ("for", "aria-labelledby", "aria-describedby"):
+            if key in ("for", "aria-labelledby", "aria-describedby", "aria-controls"):
                 self.references.update((value or "").split() or [""])
 
 
@@ -38,7 +38,7 @@ for name in PUBLIC:
 pages = {name: Page(name) for name in PUBLIC if name.endswith(".html")}
 for name, page in pages.items():
     if missing := page.references - page.ids:
-        raise SystemExit(f"{name}: missing label or description targets {sorted(missing)}")
+        raise SystemExit(f"{name}: missing accessibility targets {sorted(missing)}")
     for link in page.links:
         target = urlsplit(link or "")
         if target.scheme == "https" and target.netloc:
