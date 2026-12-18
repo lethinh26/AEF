@@ -26,6 +26,7 @@
       <strong>Tìm hiểu hệ thống</strong>
       <a href="#architecture">Kiến trúc</a>
       <a href="#intelligence">Dữ liệu và quyết định</a>
+      <a href="#missions">Thực thi có giới hạn</a>
       <a href="#factory">Nhà máy AEF</a>
       <a href="#saas">Ví dụ xây dựng SaaS</a>
       <a href="#control">Agent và quyền hạn</a>
@@ -56,7 +57,8 @@
           <p>Trong cùng kho mã, quy trình <code>checkout-tests</code> thất bại hai lần trên nhánh chính và một lần trên nhánh tính năng. AEO gom cả ba lần thành một đề xuất. Lỗi của quy trình khác không được cộng vào.</p>
           <p>Người phụ trách có thể chọn <b>Accept</b> với lý do “Đối chiếu môi trường chạy trước khi kết luận lỗi thanh toán”. Chưa có bằng chứng về nguyên nhân và chưa có quyền sửa mã.</p>
         </aside>
-        <p>Nếu số lần thất bại trong bảy ngày gần nhất giảm xuống dưới ba, lần phân tích tiếp theo đánh dấu đề xuất chưa xử lý là <code>expired</code>. Khi tín hiệu trở lại, đề xuất hết hạn có thể mở lại. Quyết định đã ghi của con người được giữ nguyên.</p>
+        <p><strong>Chạy lại có tính là lỗi mới?</strong> Không. AEO chỉ tính kết quả mới nhất của mỗi lượt chạy. Nếu một trong ba lượt chạy lại thành công, hai lượt thất bại còn lại có thể duy trì đề xuất đang chờ, nhưng không đủ để tạo đề xuất mới.</p>
+        <p>Đề xuất chưa xử lý có thể hết hạn khi còn dưới hai lượt thất bại hoặc khi đánh giá hết hiệu lực. Để mở lại, cần chờ ít nhất 24 giờ, có một lượt thất bại mới sau khi hết hạn và đủ ba lượt thất bại trong bảy ngày. Phân tích lại không thay đổi quyết định của người duyệt.</p>
       </section>
 
       <section id="setup">
@@ -82,12 +84,15 @@ pnpm dev:web</code></pre>
       <section id="api">
         <small>Đã triển khai / FastAPI</small>
         <h2>Tra cứu API</h2>
-        <p>Địa chỉ gốc: <code>http://127.0.0.1:8100</code>. Xem lược đồ và tham số đầy đủ tại <code>/docs</code> trên API đang chạy. Đường dẫn này khác với website tài liệu tĩnh.</p>
+        <p>Địa chỉ gốc: <code>http://127.0.0.1:8100</code>. Các đường dẫn dưới đây phục vụ chế độ quan sát trên máy cá nhân. Xem <a href="#missions">API nhiệm vụ có xác thực</a> hoặc mở <code>/docs</code> trên API đang chạy để tra cứu toàn bộ lược đồ.</p>
         <dl class="routes">
           <dt>GET /health/live</dt><dd>Tiến trình API đang chạy.</dd>
           <dt>GET /health/ready</dt><dd>Kiểm tra PostgreSQL. Trả 503 khi không kết nối được.</dd>
           <dt>GET /v1/overview</dt><dd>Tổng quan hoạt động.</dd>
           <dt>GET /v1/sources</dt><dd>Nguồn đã cấu hình và trạng thái đồng bộ.</dd>
+          <dt>GET /v1/sources/{source_id}/quality</dt><dd>Kiểm tra độ mới của dữ liệu và chất lượng đồng bộ của một nguồn.</dd>
+          <dt>GET /v1/world/assets</dt><dd>Danh sách tài sản phần mềm mà người gọi được phép xem.</dd>
+          <dt>GET /v1/world/claims</dt><dd>Nhận định về tài sản và nguồn bằng chứng, ví dụ nhánh mặc định của kho mã.</dd>
           <dt>GET /v1/observations</dt><dd>Lọc theo <code>source_id</code>. Giới hạn <code>limit</code> từ 1 đến 100, mặc định 50.</dd>
           <dt>GET /v1/observations/{observation_id}</dt><dd>Tra cứu một quan sát theo UUID.</dd>
           <dt>GET /v1/opportunities</dt><dd>Danh sách đề xuất và bằng chứng. Giới hạn như danh sách quan sát.</dd>
@@ -96,7 +101,7 @@ pnpm dev:web</code></pre>
           <dt>POST /v1/opportunities/{opportunity_id}/triage</dt><dd>Ghi quyết định và lý do vào nhật ký nội bộ. Không tạo nhánh hoặc pull request.</dd>
         </dl>
         <h3>Gửi lại yêu cầu an toàn</h3>
-        <p>Cả ba lệnh POST yêu cầu header <code>Idempotency-Key</code>. Dùng khóa mới cho mỗi thao tác, chỉ dùng lại khóa khi gửi lại đúng yêu cầu trước. Thiếu khóa trả 400; cùng khóa nhưng đổi nội dung trả 409.</p>
+        <p>Ba lệnh POST trong danh sách này chỉ dùng ở chế độ <code>local_observer</code> và yêu cầu header <code>Idempotency-Key</code>. Dùng khóa mới cho mỗi thao tác, chỉ dùng lại khóa khi gửi lại đúng yêu cầu trước. Thiếu khóa trả 400; cùng khóa nhưng đổi nội dung trả 409.</p>
         <p>Đồng bộ và phân tích trả 202. Xem <code>queued</code> để biết số job được thêm, kể cả khi bằng 0. Với triage, gửi JSON có <code>action</code> là <code>accept</code>, <code>defer</code> hoặc <code>reject</code> và <code>reason</code> không trống, tối đa 1.000 ký tự.</p>
         <pre><code>{"action":"defer","reason":"Chờ đối chiếu lần chạy tiếp theo"}</code></pre>
       </section>
@@ -134,7 +139,27 @@ pnpm dev:web</code></pre>
         <small>Thiết kế / Quyết định</small>
         <h2>Từ tín hiệu đến quyết định</h2>
         <p>Một lần chạy thất bại là quan sát. “Lỗi do thư viện mới” là giả thuyết. Để phân biệt, mô hình dự kiến lưu nguồn, thời điểm và bằng chứng phản bác cho mỗi nhận định. Dữ liệu quá cũ hoặc mâu thuẫn là lý do để dừng và hỏi thêm.</p>
-        <p>Đề xuất có giá trị khi gắn với mục tiêu, chi phí và rủi ro. V0 mới dùng <a href="https://github.com/lethinh26/AEF/blob/main/docs/adr/0008-deterministic-ci-opportunity-seeding.md">quy tắc CI cố định</a>, chưa tự xác định nguyên nhân hay phân bổ ngân sách.</p>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/docs/runbooks/OPPORTUNITY_DISCOVERY.md">Quy tắc phát hiện lỗi CI</a> chỉ đề nghị thu thập bằng chứng. Dù lỗi lặp lại nhiều lần, tín hiệu này không chứng minh nguyên nhân và không cấp quyền ghi vào kho mã.</p>
+      </section>
+
+      <section id="missions">
+        <small>Đã triển khai / Cần cấu hình riêng</small>
+        <h2>Khi nào AEO được hành động?</h2>
+        <p>Chọn <b>Accept</b> nghĩa là nhận điều tra. Nút này không tạo nhiệm vụ và không khởi chạy agent. Lệnh khởi động worker trong <a href="#setup">hướng dẫn cài đặt</a> cũng không bật thực thi nhiệm vụ.</p>
+        <ol>
+          <li><strong>Xác định chủ sở hữu.</strong> Chế độ quan sát mặc định không cung cấp danh tính chủ mục tiêu. Hệ thống có xác thực kiểm tra người dùng, tư cách thành viên tổ chức và quyền truy cập kho mã.</li>
+          <li><strong>Giới hạn nhiệm vụ.</strong> Người vận hành phải cài riêng worker thực thi. Mỗi nhiệm vụ cần quyền phù hợp, ngân sách và môi trường cô lập. Quyền xem kho mã không bao gồm quyền sửa.</li>
+          <li><strong>Kiểm chứng độc lập.</strong> Bên kiểm chứng đối chiếu bản sửa thực tế với bộ thử được bảo vệ. Trạng thái <code>READY_TO_DELIVER</code> nghĩa là sẵn sàng bàn giao, chưa phải đã merge hay triển khai.</li>
+        </ol>
+        <h3>Tra cứu với quyền chủ sở hữu</h3>
+        <p>API dùng token truy cập Bearer và <code>X-AEO-Tenant</code> để chọn tổ chức. Chỉ gửi mã tổ chức không cấp quyền truy cập.</p>
+        <dl class="routes">
+          <dt>GET /v1/goals</dt><dd>Liệt kê mục tiêu của người dùng đã xác thực.</dd>
+          <dt>GET /v1/missions/{mission_id}</dt><dd>Xem trạng thái của một nhiệm vụ.</dd>
+          <dt>GET /v1/missions/{mission_id}/ledger</dt><dd>Xem nhật ký sự kiện, không bao gồm nội dung thô của bằng chứng.</dd>
+          <dt>GET /v1/missions/{mission_id}/outcome</dt><dd>Tra cứu kết quả theo dõi sau thay đổi nếu có dữ liệu.</dd>
+        </dl>
+        <p><a href="https://github.com/lethinh26/AEF/blob/main/docs/runbooks/IDENTITY_AND_GOALS.md">Danh tính và mục tiêu</a> · <a href="https://github.com/lethinh26/AEF/blob/main/docs/runbooks/MISSION_RUNTIME.md">Điều kiện chạy nhiệm vụ</a></p>
       </section>
 
       <section id="factory">
@@ -161,7 +186,7 @@ pnpm dev:web</code></pre>
           <p>AEF tạo bản sửa trên từng nhánh thử. Bên kiểm chứng độc lập chạy cả hai phiên bản cùng nhau. Nếu có một xác nhận nhưng hai lần trừ tiền, họ trả kết quả cho hai đội và chặn phát hành. Khi ca thử đạt, người phụ trách vẫn phải duyệt trước khi triển khai.</p>
           <p><a href="index.html#factory">So sánh kết quả ba lần thử</a> · <a href="#control">Ai có quyền thay đổi phần mềm?</a></p>
         </aside>
-        <p><strong>V0 hiện tại</strong> chỉ quan sát GitHub và <a href="#example">đề xuất việc cần điều tra</a>. V0 chưa tự tạo ứng dụng, sửa mã hay phát hành SaaS.</p>
+        <p><strong>Giới hạn của ví dụ:</strong> bộ quan sát chỉ <a href="#example">đề xuất việc cần điều tra</a>. Ngay cả khi đã cấu hình <a href="#missions">thực thi từng nhiệm vụ</a>, AEO chưa tự xây dựng và phát hành toàn bộ SaaS như trong mô phỏng.</p>
       </section>
 
       <section id="control">
