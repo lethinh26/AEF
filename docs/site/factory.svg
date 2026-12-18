@@ -1,0 +1,133 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 840" fill="none" stroke-linejoin="round">
+  <defs>
+    <pattern id="grid" width="80" height="40" patternUnits="userSpaceOnUse">
+      <path d="M0 0l80 40m0-40L0 40" stroke="#548ed7" stroke-width=".75"/>
+    </pattern>
+    <radialGradient id="fade">
+      <stop offset=".5" stop-color="white"/><stop offset="1" stop-color="black"/>
+    </radialGradient>
+    <mask id="edge"><ellipse cx="540" cy="478" rx="606" ry="365" fill="url(#fade)"/></mask>
+    <linearGradient id="roof" x2="1" y2="1">
+      <stop stop-color="#468fdf"/><stop offset=".58" stop-color="#2357a7"/><stop offset="1" stop-color="#113269"/>
+    </linearGradient>
+    <linearGradient id="front" x2=".22" y2="1">
+      <stop stop-color="#133975"/><stop offset="1" stop-color="#06142e"/>
+    </linearGradient>
+    <linearGradient id="side" x2="1" y2=".9">
+      <stop stop-color="#096eb4"/><stop offset=".45" stop-color="#122d64"/><stop offset="1" stop-color="#05132e"/>
+    </linearGradient>
+    <linearGradient id="steel">
+      <stop stop-color="#0c2852"/><stop offset=".38" stop-color="#135297"/><stop offset=".6" stop-color="#277fce"/>
+      <stop offset=".72" stop-color="#83ecff"/><stop offset="1" stop-color="#1756a4"/>
+    </linearGradient>
+    <pattern id="vents" width="8" height="8" patternUnits="userSpaceOnUse">
+      <path d="M0 0v8" stroke="#91ceff" stroke-opacity=".55" stroke-width="2"/>
+    </pattern>
+    <pattern id="glass" width="40" height="24" patternUnits="userSpaceOnUse">
+      <path fill="#08204a" d="M0 0h40v24H0z"/>
+      <path fill="#168fda" d="M2 2h16v8H2zm20 0h16v8H22zM2 14h16v8H2z"/>
+      <path fill="#78f9ff" d="M22 14h16v8H22zM2 2h16v2H2z"/>
+    </pattern>
+    <filter id="bloom" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <g id="slab" stroke="#5197f4">
+      <path fill="url(#front)" d="M136 470l388 194v25L136 495z"/>
+      <path fill="url(#side)" d="M524 664l354-177v25L524 689z"/>
+      <path fill="url(#roof)" d="M136 470l354-177 388 194-354 177z"/>
+      <path fill="url(#grid)" d="M136 470l354-177 388 194-354 177z" opacity=".65"/>
+    </g>
+    <g id="band">
+      <path d="M-22 0q0 15 44 6v-10q-21 11-44-1z" fill="#072965"/>
+      <ellipse rx="23" ry="9" stroke="#46b5ff" stroke-width="2"/>
+      <ellipse cy="6" rx="23" ry="9" stroke="#2163ac"/>
+    </g>
+    <g id="tower" stroke="#5faafa">
+      <path d="M-28 0l7-241h42L28 0q-28 22-56 0" fill="url(#steel)"/>
+      <path d="M-22-241q22 16 44 0v12q-22 16-44 0z" fill="#1258b9"/>
+      <ellipse cy="-241" rx="22" ry="9" fill="#031737" stroke="#94e4ff" stroke-width="2"/>
+      <path d="M-21-218q20 15 42 0m-42 8q20 15 42 0" stroke="#77faff" stroke-width="3" filter="url(#bloom)"/>
+      <use href="#band" y="-172"/><use href="#band" y="-90" transform="scale(1.13 1)"/>
+      <path d="M-13-201l-4 186m8-184-3 186" stroke="#659de1"/>
+    </g>
+    <g id="bay" stroke="#62b6ff">
+      <path d="M0 0v-166l70 66V35z" fill="url(#front)"/>
+      <path d="M0-166l196-98 70 66-196 98z" fill="url(#roof)"/>
+      <path d="M0-166l196-98 70 66-196 98z" fill="url(#vents)"/>
+      <path d="M2-164l196-98M70-100l196-98" stroke="#82f2ff" stroke-width="2"/>
+      <path d="M0-166l196-98v31L0-135z" fill="#0c397f"/>
+      <path d="M0-166l196-98v31L0-135z" fill="url(#vents)"/>
+      <path d="M0-160l196-98" stroke="#82f2ff" stroke-width="3" filter="url(#bloom)"/>
+      <g transform="skewY(26.565)">
+        <path d="M6-116h58v46H6z" fill="url(#glass)"/>
+        <path d="M11-52h48V0H11z" fill="#02112f"/>
+        <path d="M16-46h38v44H16z" fill="url(#vents)"/>
+        <path d="M11-56h48" stroke="#9bffff" stroke-width="3" filter="url(#bloom)"/>
+      </g>
+    </g>
+    <g id="unit" stroke="#518be0">
+      <path d="M0 0l70 35v-46L0-46z" fill="url(#front)"/>
+      <path d="M70 35l66-33v-46l-66 33z" fill="url(#side)"/>
+      <path d="M0-46l66-33 70 35-66 33z" fill="url(#roof)"/>
+      <path d="M0 0l70 35v-46L0-46z" fill="url(#vents)"/>
+      <ellipse cx="68" cy="-46" rx="32" ry="15" fill="#061c3f" stroke-width="4"/>
+      <ellipse cx="68" cy="-46" rx="20" ry="9" stroke="#69dbff" stroke-dasharray="5 3" stroke-width="6"/>
+      <path d="M80 10l46-23m-46 29 46-23" stroke="#41dafc" stroke-width="2"/>
+    </g>
+  </defs>
+
+  <g mask="url(#edge)">
+    <path d="M0 0H1000V840H0z" fill="url(#grid)" opacity=".38"/>
+    <g stroke="#3f8aff" stroke-width="2">
+      <path d="M620 495l304-152h110M655 510l268-134h110M290 526L68 637H0M336 552L113 664H0"/>
+      <path d="M726 529l146 73-150 75v52l149 74M686 558l128 64-96 48M200 500L5 403M224 484L5 375"/>
+      <path d="M604 390l246-123v-36l166-83M527 710l-250 125M576 706l-252 126"/>
+      <path d="M736 563l102 51-150 75v60l149 74M370 451L24 624M662 462l204-102v-27l96-48" stroke="#43eeff" filter="url(#bloom)"/>
+    </g>
+  </g>
+  <g stroke="#6ab0ff" opacity=".45" stroke-dasharray="4 7">
+    <path d="M136 518V245l354-177 388 194v278M490 68v243M524 730V439L136 245M524 439l354-177M286 565V175M708 644V320"/>
+    <path d="M259 131l234-117 245 123M136 539l388 194 354-177"/>
+  </g>
+  <g stroke="#91dfff" stroke-width="2">
+    <path d="M128 245h16m-8-8v16M870 262h16m-8-8v16M482 68h16m-8-8v16M516 733h16m-8-8v16"/>
+  </g>
+  <g>
+    <use href="#slab" y="30"/>
+    <path d="M136 499l388 194 354-177" stroke="#35e8ff" stroke-width="5" filter="url(#bloom)"/>
+    <use href="#slab"/>
+    <path d="M164 470l326-163 360 180-326 163z" stroke="#a9efff" stroke-width="2"/>
+    <path d="M285 418l180 90-65 33 129 65 285-142-299-151z" fill="#031132" opacity=".65"/>
+  </g>
+  <g>
+    <use href="#tower" x="391" y="380"/>
+    <use href="#tower" x="457" y="347"/>
+    <use href="#tower" x="523" y="314"/>
+    <use href="#unit" x="615" y="392"/>
+    <path d="M590 565l196-98V332l-196 98z" fill="url(#side)" stroke="#6cbeff"/>
+    <g transform="translate(590 565) skewY(-26.565)">
+      <path d="M8-116h180v48H8zM8-58h180v48H8z" fill="url(#glass)"/>
+      <path d="M0-125h196M0-64h196M0-5h196" stroke="#a0e9ff" stroke-width="2"/>
+    </g>
+    <use href="#bay" x="310" y="425"/><use href="#bay" x="380" y="460"/>
+    <use href="#bay" x="450" y="495"/><use href="#bay" x="520" y="530"/>
+    <use href="#unit" x="208" y="458"/><use href="#unit" x="288" y="498"/>
+    <g stroke="#0a285c" stroke-width="11" stroke-linecap="round">
+      <path id="pipe" d="M216 450v25l232 116 32-16v-44m-248-73v11l216 108 16-8v-46"/>
+      <use href="#pipe" stroke="#66b6fc" stroke-width="5"/>
+      <use href="#pipe" stroke="#acf9ff" stroke-width="1.5" y="-1"/>
+    </g>
+    <path d="M486 589l80 40V473l-80-40z" fill="url(#front)" stroke="#73c3ff"/>
+    <path d="M566 629l132-66V407l-132 66z" fill="url(#side)" stroke="#73c3ff"/>
+    <path d="M486 433l132-66 80 40-132 66z" fill="url(#roof)" stroke="#8ddcff"/>
+    <g transform="translate(566 629) skewY(-26.565)">
+      <path d="M6-65h120v48H6z" fill="url(#glass)"/>
+      <text x="15" y="-88" fill="#bcfdff" font-family="Arial,sans-serif" font-weight="bold" font-size="48" letter-spacing="4">AEF</text>
+      <path d="M0-148h132M0-8h132" stroke="#63fbff" stroke-width="3" filter="url(#bloom)"/>
+    </g>
+    <path d="M492 447l68 34v132l-68-34z" fill="url(#vents)"/>
+    <path d="M486 441l80 40m-80 100 80 40" stroke="#66f7ff" stroke-width="3"/>
+    <g transform="translate(527 415) scale(.64)"><use href="#unit"/></g>
+  </g>
+</svg>
