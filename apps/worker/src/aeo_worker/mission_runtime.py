@@ -148,9 +148,30 @@ class InstalledMissionWorker:
         # Validate the actual pinned image without starting candidate code or
         # resolving a provider credential at startup.
         await self.dispatcher.executor.starter.sandbox.attest()
-        last_schedule: float | None = None
-        outcome_cursor = None
+        async with asyncio.TaskGroup() as tasks:
+            if self.observer is not None:
+                tasks.create_task(self._observe_outcomes(self.observer))
+            await self._dispatch_missions()
+
+    async def _observe_outcomes(self, observer: OutcomeObserver) -> None:
         sessions = self.dispatcher.executor.starter.sessions
+        cursor = None
+        while True:
+            try:
+                sweep = await observer.sweep(sessions, after=cursor, finalize=True)
+                cursor = sweep.next_cursor
+                logger.info(
+                    "mission_outcome_sweep",
+                    checked=sweep.checked,
+                    reports=sweep.reports,
+                    failures=len(sweep.failures),
+                )
+            except Exception as error:
+                logger.warning("mission_outcome_sweep_failed", error_type=type(error).__name__)
+            await asyncio.sleep(self.manifest.schedule_seconds)
+
+    async def _dispatch_missions(self) -> None:
+        last_schedule: float | None = None
         while True:
             try:
                 now = asyncio.get_running_loop().time()
@@ -163,17 +184,6 @@ class InstalledMissionWorker:
                             "mission_schedule_tick",
                             selected=len(scheduled.decision.selected_mission_ids),
                             reconciliation_required=expired,
-                        )
-                    if self.observer is not None:
-                        sweep = await self.observer.sweep(
-                            sessions, after=outcome_cursor, finalize=True
-                        )
-                        outcome_cursor = sweep.next_cursor
-                        logger.info(
-                            "mission_outcome_sweep",
-                            checked=sweep.checked,
-                            reports=sweep.reports,
-                            failures=len(sweep.failures),
                         )
                 result = await self.dispatcher.dispatch_one()
                 if result is not None:

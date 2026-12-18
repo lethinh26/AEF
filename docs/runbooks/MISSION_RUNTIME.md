@@ -54,10 +54,13 @@ readiness check cannot grant a new tool action. The starter must still
 claim the real lease and preparation budget and recheck all live pins.
 
 An optional distinct outcome-observer identity enables the scoped baseline
-and pending-outcome sweep. Unsupported or unavailable baselines prevent
-starting a mission that requires outcome measurement. This is an internal
-service composition, not evidence of independently provisioned deployed
-observer processes or a real deployment receipt.
+and pending-outcome sweep. Unsupported or unavailable baselines still prevent
+starting a mission that requires outcome measurement. After sandbox attestation,
+a separate task checks one page of pending outcomes even while a mission runs.
+It waits `schedule_seconds` between pages. If a sweep raises, the worker logs
+`mission_outcome_sweep_failed` with the exception type and retries the same
+cursor on the next pass without interrupting dispatch. Stopping the worker
+cancels the task. This is not a separate process or a deployment receipt.
 
 ## Runtime and failure semantics
 

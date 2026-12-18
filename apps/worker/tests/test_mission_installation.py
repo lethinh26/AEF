@@ -1,6 +1,9 @@
 """Synthetic installation documents; no provider credentials or network calls."""
 
+import asyncio
 from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 from uuid import uuid4
 
 import pytest
@@ -8,11 +11,13 @@ from aeo_contracts.governance import Principal, PrincipalType, RiskClass
 from aeo_contracts.verification import OwnerAuthority, RunnerProfile, TestRegistration
 from aeo_platform.docker_case_verifier import CLIAssertion, DockerCLIExecutor
 from aeo_platform.object_store import ArtifactStore
+from aeo_platform.outcome_observer import OutcomeSweep
 from aeo_platform.provider_secrets import ProviderMountManifest, SecretMount
 from aeo_platform.provider_transport import PinnedHTTPSTransport
 from aeo_platform.runtime_protocol import sha256_bytes
 from aeo_platform.verification import approve_test
 from aeo_worker.mission_runtime import (
+    InstalledMissionWorker,
     MissionInstallationError,
     MissionWorkerManifest,
     OracleMount,
@@ -218,3 +223,62 @@ def test_invalid_installation_fails_closed(installation, tmp_path, invalid):
             root=tmp_path / "secrets",
             store=ArtifactStore("fixture"),
         )
+
+
+async def test_run_keeps_dispatch_and_outcome_sweeps_independent():
+    manifest = SimpleNamespace(auto_schedule=False, poll_seconds=0, schedule_seconds=0)
+    dispatcher = AsyncMock()
+    observer = AsyncMock()
+    cursor = uuid4()
+    dispatch_started = asyncio.Event()
+    sweep_blocked = asyncio.Event()
+    release_dispatch = asyncio.Event()
+    next_dispatch = asyncio.Event()
+    sweep_stopped = asyncio.Event()
+
+    async def dispatch_one():
+        if not dispatch_started.is_set():
+            dispatch_started.set()
+            await release_dispatch.wait()
+        else:
+            next_dispatch.set()
+            await asyncio.Event().wait()
+
+    async def sweep(factory, *, after, finalize):
+        await dispatch_started.wait()
+        if observer.sweep.await_count == 1:
+            return OutcomeSweep(
+                next_cursor=cursor, checked=1, reports=1, waiting_window=0,
+                waiting_evidence=0, failures=(),
+            )
+        if observer.sweep.await_count == 2:
+            raise RuntimeError("transient observer failure")
+        sweep_blocked.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            sweep_stopped.set()
+
+    dispatcher.dispatch_one.side_effect = dispatch_one
+    observer.sweep.side_effect = sweep
+    worker = InstalledMissionWorker(manifest, dispatcher, observer)
+    task = asyncio.create_task(worker.run())
+    try:
+        async with asyncio.timeout(2):
+            await sweep_blocked.wait()
+            dispatcher.dispatch_one.assert_awaited_once()
+            release_dispatch.set()
+            await next_dispatch.wait()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+
+    assert sweep_stopped.is_set()
+    dispatcher.executor.starter.sandbox.attest.assert_awaited_once()
+    sessions = dispatcher.executor.starter.sessions
+    assert observer.sweep.await_args_list == [
+        call(sessions, after=None, finalize=True),
+        call(sessions, after=cursor, finalize=True),
+        call(sessions, after=cursor, finalize=True),
+    ]
