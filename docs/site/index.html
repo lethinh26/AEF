@@ -221,9 +221,9 @@
 
     <section class="story wrap" id="status" aria-labelledby="observer">
       <div>
-        <p class="label">08 / Đã triển khai · Chỉ đọc</p>
+        <p class="label">08 / Đã triển khai · Mặc định chỉ đọc GitHub</p>
         <h2 id="observer" lang="en">GitHub Shadow Observer</h2>
-        <p>Hiện AEO đọc dữ liệu GitHub. Khi cùng một quy trình CI trong một kho mã thất bại ít nhất ba lần trong bảy ngày, AEO gom bằng chứng và đề xuất điều tra. Chấp nhận đề xuất không cấp quyền sửa mã.</p>
+        <p>Khi cùng một quy trình CI trong một kho mã có ít nhất ba lượt chạy riêng biệt thất bại trong bảy ngày, bộ quan sát có thể đề xuất điều tra. Chọn Accept không tạo nhiệm vụ hay cấp quyền sửa mã.</p>
         <a class="read" href="guide.html#setup">Chạy thử V0 trên máy →</a>
       </div>
       <div>
@@ -231,8 +231,8 @@
         <dl>
           <dt>Foundation → Shadow Brain · Hiện tại</dt>
           <dd>Đã có nền tảng và bộ quan sát. Cần đo tỷ lệ đề xuất đáng điều tra so với cảnh báo nhiễu.</dd>
-          <dt>Bounded Autonomy</dt>
-          <dd>Sửa được một lỗi trên nhánh cô lập, vượt kiểm thử độc lập mà không vượt quyền.</dd>
+          <dt>Bounded Autonomy · Cần cấu hình riêng</dt>
+          <dd>Đã có cơ chế giới hạn quyền, ngân sách và kiểm chứng độc lập cho từng nhiệm vụ. Chạy bộ quan sát không bật cơ chế thực thi. <a class="read" href="guide.html#missions">Khi nào AEO được hành động? →</a></dd>
           <dt>Capability Evolution</dt>
           <dd>Áp dụng được bài học trên dự án mới, có so sánh chi phí và chất lượng.</dd>
           <dt>Autonomous Organization</dt>
