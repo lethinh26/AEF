@@ -13,6 +13,14 @@
 
 The policy is enforced by two active rulesets: `Protect main - PR, review and CI` (`27829813`) and `Owner review exemption - main` (`27830084`). The first ruleset has no bypass actors; the second grants `pull_request`-only bypass to the Repository Admin role for its approval rule.
 
+## Documentation site
+
+The `Documentation site` workflow checks internal links and the public file list on site PRs. Run `python scripts/check_site.py` locally, then serve the directory with `python -m http.server 8080 --bind 127.0.0.1 --directory docs/site`. Review both `index.html` and `guide.html#api`. Never publish `docs/` or the repository root.
+
+An administrator must select **Settings → Pages → Build and deployment → GitHub Actions** for this repository. The workflow never changes Pages settings. Until Pages is enabled, deployment is skipped. PRs cannot publish. Pushes affecting the site on `main` package only `docs/site/`; when enabled, the `github-pages` environment receives the reviewed artifact.
+
+For first publication after enabling Pages, or to retry, run **Actions → Documentation site → Run workflow** on `main`. Verify the environment URL, both pages, navigation back to the homepage and the factory image under `/AEF/`. Roll back with a revert PR, not a direct push. This site does not deploy the Control Center or the backend.
+
 ## Image publication
 
 Every successful push to `main` triggers `.github/workflows/publish-images.yml`. It builds and publishes:
