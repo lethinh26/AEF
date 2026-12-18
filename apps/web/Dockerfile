@@ -38,7 +38,8 @@ ENV NODE_ENV=production \
 
 WORKDIR /app
 
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+RUN apk --no-cache upgrade busybox busybox-binsh ssl_client \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
     && addgroup -S -g 1001 nodejs \
     && adduser -S -u 1001 -G nodejs nextjs
 
