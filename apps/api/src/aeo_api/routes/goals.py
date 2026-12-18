@@ -122,7 +122,7 @@ def _expected_version(value: str | None) -> int:
 def _error(error: GoalError, correlation_id: UUID | None = None) -> dict[str, Any]:
     return {
         "code": error.code,
-        "message": str(error),
+        "message": "Goal request rejected",
         "retryable": error.status == 412,
         "correlation_id": str(correlation_id or uuid4()),
         "policy_reason": None,
@@ -221,7 +221,7 @@ async def _mutate(
                 ),
             )
         except (ValueError, IdempotencyConflict) as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+            raise HTTPException(status_code=409, detail="Idempotency conflict") from error
         if previous is not None:
             if "metadata" in previous:
                 try:

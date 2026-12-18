@@ -4,6 +4,11 @@ import pytest
 from aeo_contracts.redaction import MARKER, Redactor
 
 
+def test_uri_userinfo_with_empty_username_and_multiple_colons():
+    for userinfo in (":abc", "user:a:b"):
+        assert Redactor().text(f"db://{userinfo}@host/path") == "db://[REDACTED]@host/path"
+
+
 @pytest.mark.parametrize(
     ("message", "sensitive"),
     [

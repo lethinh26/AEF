@@ -14,7 +14,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
 
-def test_goal_routes_do_not_accept_spoofed_principal_headers():
+def test_goal_error_omits_internal_exception_text():
+    body = goals._error(GoalError("goal_conflict", "internal database detail"))
+    assert body["code"] == "goal_conflict"
+    assert "internal database detail" not in json.dumps(body)
+
+
+def test_goal_routes_do_not_accept_spoofed_principal_headers(local_observer):
     app = FastAPI()
     app.include_router(router)
 

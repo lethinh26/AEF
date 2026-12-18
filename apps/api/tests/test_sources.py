@@ -62,7 +62,9 @@ async def test_sources_api_exposes_persisted_github_retry_deadline(monkeypatch) 
 
 
 @pytest.mark.asyncio
-async def test_github_sync_queues_public_sources_without_private_token(monkeypatch) -> None:
+async def test_github_sync_queues_public_sources_without_private_token(
+    monkeypatch, local_observer
+) -> None:
     class DummySession:
         @asynccontextmanager
         async def begin(self):

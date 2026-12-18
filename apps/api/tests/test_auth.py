@@ -125,8 +125,7 @@ async def test_introspection_accepts_only_valid_bound_access_token(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_local_observer_never_grants_authenticated_identity(monkeypatch):
-    monkeypatch.setattr(auth, "get_settings", lambda: Settings(_env_file=None))
+async def test_local_observer_never_grants_authenticated_identity(monkeypatch, local_observer):
     assert (await auth.get_access_context(request([]))).local
     with pytest.raises(HTTPException) as exc:
         await auth.get_access_context(request([("X-AEO-Tenant", str(uuid4()))]))
