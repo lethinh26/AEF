@@ -66,6 +66,8 @@ from aeo_platform.budgets import (
 from aeo_platform.goal_models import GoalVersion
 from aeo_platform.governance import GatewayAuthorizer, evaluate_action, evaluate_eligibility
 
+APPROVAL_WINDOW = timedelta(minutes=5)
+
 
 class RuntimeFactsResolver(Protocol):
     """Installed PEP adapter: resolve actual args/path/lease/attestation.
@@ -434,7 +436,7 @@ class PostgresAuthorizationStore:
                             deadline = None
                             if decision.outcome is DecisionOutcome.REQUIRE_APPROVAL:
                                 warrant = resolved.state.snapshot.warrant
-                                deadline = min(now + timedelta(minutes=5), warrant.expires_at)
+                                deadline = min(now + APPROVAL_WINDOW, warrant.expires_at)
                                 earlier_deadline = await session.scalar(
                                     select(AuthorityDecision.approval_deadline)
                                     .where(
