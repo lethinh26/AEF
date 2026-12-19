@@ -1,6 +1,7 @@
 """Synthetic installation documents; no provider credentials or network calls."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
@@ -150,6 +151,16 @@ def test_installed_composition_is_scoped_and_never_resolves_secret_on_startup(
         {"token_mount": name}
         for name in ("fixture-key", "other-key", "provider-manifest.json", "protected-case.json")
     ]
+    + [
+        {"publisher_token_mount": name}
+        for name in (
+            "pr-key",
+            "fixture-key",
+            "other-key",
+            "provider-manifest.json",
+            "protected-case.json",
+        )
+    ]
     + [{"repository_id": True}, {"repository_id": 0}, {"repository": "fixture/repo"}],
 )
 def test_draft_rejects_mount_aliases_and_invalid_pins(installation, tmp_path, change):
@@ -218,17 +229,35 @@ async def test_draft_admission_requires_time_policy_branch_and_pinned_asset(draf
         with pytest.raises(LocalExecutionDenied, match="draft_not_eligible"):
             await executor.check_draft(session, binding, mission, config, asset, 30)
         setattr(target, key, original)
+    executor = replace(executor, draft_repository=replace(binding, publish=True))
+    spec.permissions = SimpleNamespace(requested_actions=(ActionKind.CREATE_PR,))
+    for target, name in (
+        (spec.permissions, "requested_actions"),
+        (warrant.scope, "actions"),
+        (asset, "approval_actions"),
+    ):
+        with pytest.raises(LocalExecutionDenied, match="draft_not_eligible"):
+            await executor.check_draft(session, binding, mission, config, asset, 30)
+        setattr(target, name, (ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT))
+    await executor.check_draft(session, binding, mission, config, asset, 30)
     spec.outcome_measurement = object()
     assert not executor.wants_draft(mission)
 
 
-@pytest.mark.parametrize("case", ["rejected", "no_permit", "blocked", "uncertain", "observed"])
+@pytest.mark.parametrize(
+    "case", ["rejected", "no_permit", "blocked", "uncertain", "observed", "publish"]
+)
 async def test_draft_requires_approval_and_independent_observation(
     draft_worker, tmp_path, monkeypatch, case
 ):
     executor = draft_worker.dispatcher.executor
     manifest = draft_worker.manifest
     draft = manifest.github_draft
+    if case == "publish":
+        draft = draft.model_copy(update={"publisher_token_mount": "push-key"})
+        executor = replace(
+            executor, draft_repository=replace(executor.draft_repository, publish=True)
+        )
     root = tmp_path / "secrets"
     denied = mission_runtime.VerifiedDeliveryDenied
     runtime = MagicMock()
@@ -253,6 +282,26 @@ async def test_draft_requires_approval_and_independent_observation(
     service.reconcile.return_value = (
         SimpleNamespace(state=DeliveryState(case)) if case in {"observed", "uncertain"} else None
     )
+    if case == "publish":
+        service.dispatch.return_value = SimpleNamespace(state=DeliveryState.OBSERVED)
+        push = AsyncMock()
+        monkeypatch.setattr(mission_runtime, "publish_branch", push)
+        result = await mission_runtime._deliver_draft(
+            executor, SimpleNamespace(principal=uuid4()), root=root, draft=draft
+        )
+        assert result is runtime.complete_observed.return_value
+        read.assert_called_once_with(root, draft.token_mount, 8192)
+        push.assert_not_awaited()
+        await mission_runtime.PRDeliveryService.call_args.kwargs["publish_branch"]()
+        push.assert_awaited_once_with(
+            runtime,
+            installed.return_value.__aenter__.return_value,
+            executor.starter.repositories.repositories[0].loader,
+            root,
+            "push-key",
+            b"synthetic\n",
+        )
+        return
     attempt = executor.draft_delivery(executor, SimpleNamespace(principal=uuid4()))
     if case == "observed":
         assert await attempt is runtime.complete_observed.return_value
@@ -272,6 +321,7 @@ async def test_draft_requires_approval_and_independent_observation(
     else:
         read.assert_called_once_with(root, draft.token_mount, 8192)
         installed.assert_called_once_with(runtime.pins, token="synthetic")
+        assert mission_runtime.PRDeliveryService.call_args.kwargs["publish_branch"] is None
         service.dispatch.assert_awaited_once_with(runtime.pins, runtime.request, permit)
     if case in {"uncertain", "observed"}:
         service.reconcile.assert_awaited_once_with(runtime.pins.operation_id)

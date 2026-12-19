@@ -2,7 +2,7 @@
 
 One installation owns one tenant/asset and one active dispatch. It consumes
 actual scheduler leases, never a model/API-supplied runtime identity or path.
-Only a separately configured installation may open a draft on an existing ref.
+Remote branch creation and draft delivery require separate installation grants.
 """
 
 import asyncio
@@ -58,6 +58,8 @@ from aeo_platform.verification import ProtectedTestRegistry, RegisteredTest
 from aeo_platform.workspace_tools import LocalRepository, LocalRepositoryRegistry, PublicTest
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
+from aeo_worker.github_branch import publish_branch
+
 logger = structlog.get_logger(__name__)
 
 
@@ -84,6 +86,7 @@ class GitHubDraft(FrozenContract):
     ]
     repository_id: Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
     token_mount: MountName = Field(repr=False)
+    publisher_token_mount: MountName | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def real_repository(self):
@@ -132,6 +135,8 @@ class MissionWorkerManifest(FrozenContract):
         names = [self.provider_manifest_name, *(item.mount_name for item in self.oracles)]
         if self.github_draft is not None:
             names.append(self.github_draft.token_mount)
+            if self.github_draft.publisher_token_mount:
+                names.append(self.github_draft.publisher_token_mount)
         if (
             len(set(actors)) != len(actors)
             or owner.owner.id in actors
@@ -235,7 +240,7 @@ async def _deliver_draft(
     binding: RuntimeBinding,
     *,
     root: Path,
-    token_mount: str,
+    draft: GitHubDraft,
 ):
     runtime = await LocalVerifiedDelivery.prepare(
         custody=executor.custody,
@@ -254,16 +259,28 @@ async def _deliver_draft(
     grant = await runtime.authorizer().authorize(runtime.request)
     if grant.permit is None:
         raise VerifiedDeliveryDenied("draft_permit_required")
-    token = await asyncio.to_thread(_read_mount, root, token_mount, 8192)
+    token = await asyncio.to_thread(_read_mount, root, draft.token_mount, 8192)
     async with GitHubPRDelivery.installed(
         runtime.pins, token=token.decode("ascii").rstrip("\r\n")
     ) as remote:
+        publisher = None
+        if draft.publisher_token_mount:
+            publisher = partial(
+                publish_branch,
+                runtime,
+                remote,
+                executor.starter.repositories.repositories[0].loader,
+                root,
+                draft.publisher_token_mount,
+                token,
+            )
         service = PRDeliveryService(
             executor.custody.sessions,
             actor=binding.principal,
             runtime_resolver=runtime,
             remote=remote,
             execution_fence=runtime,
+            publish_branch=publisher,
         )
         result = await service.dispatch(runtime.pins, runtime.request, grant.permit)
         if result.state is DeliveryState.UNCERTAIN:
@@ -313,10 +330,16 @@ def compose_installed_worker(
         if manifest.github_draft is not None:
             draft = manifest.github_draft
             protected.add(draft.token_mount)
+            if draft.publisher_token_mount:
+                protected.add(draft.publisher_token_mount)
             draft_repository = PublishedRepository(
-                manifest.tenant_id, manifest.asset_id, draft.repository, draft.repository_id
+                manifest.tenant_id,
+                manifest.asset_id,
+                draft.repository,
+                draft.repository_id,
+                publish=draft.publisher_token_mount is not None,
             )
-            draft_delivery = partial(_deliver_draft, root=root, token_mount=draft.token_mount)
+            draft_delivery = partial(_deliver_draft, root=root, draft=draft)
         if protected & {item.mount_name for item in provider_manifest.secrets}:
             raise MissionInstallationError("installation_mount_alias")
         sandbox = DockerCLIExecutor.create(
@@ -418,7 +441,10 @@ def load_installed_worker(sessions, manifest_name: str, *, store):
         manifest = MissionWorkerManifest.model_validate_json(
             _read_mount(root, manifest_name, 65536)
         )
-        if manifest.github_draft is not None and manifest.github_draft.token_mount == manifest_name:
+        if manifest.github_draft is not None and manifest_name in {
+            manifest.github_draft.token_mount,
+            manifest.github_draft.publisher_token_mount,
+        }:
             raise MissionInstallationError("installation_mount_alias")
         provider = ProviderMountManifest.model_validate_json(
             _read_mount(root, manifest.provider_manifest_name, 65536)

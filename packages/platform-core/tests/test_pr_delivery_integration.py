@@ -298,6 +298,18 @@ async def test_unapproved_or_mutated_binding_never_reaches_remote(delivery):
     remote_state = ControlledRemote(pins)
     async with GitHubPRDelivery(pins, transport=httpx.MockTransport(remote_state)) as remote:
         delivery_service = service(authority, remote)
+        publisher = AsyncMock()
+        publishing = PRDeliveryService(
+            authority.ledger.sessions,
+            actor=authority.principal,
+            runtime_resolver=authority.runtime,
+            remote=remote,
+            execution_fence=AsyncMock(),
+            publish_branch=publisher,
+        )
+        with pytest.raises(PRDeliveryDenied):
+            await publishing.dispatch(pins, request, permit)
+        publisher.assert_not_awaited()
         fake_permit = permit.model_copy(update={"permit_id": uuid4()})
         with pytest.raises(PRDeliveryDenied):
             await delivery_service.dispatch(pins, request, fake_permit)

@@ -265,6 +265,13 @@ def _validate_warrant(spec: MissionSpec, version: int, warrant: Warrant, now: da
         or (
             spec.delivery is DeliveryKind.PULL_REQUEST and ActionKind.CREATE_PR not in scope.actions
         )
+        or (
+            ActionKind.PUBLISH_DRAFT in scope.actions
+            and (
+                spec.delivery is not DeliveryKind.PULL_REQUEST
+                or ActionKind.CREATE_PR not in scope.actions
+            )
+        )
     ):
         raise MissionError(MissionErrorCode.WARRANT_INVALID)
 
@@ -485,7 +492,13 @@ def apply_transition(
             raise MissionError(MissionErrorCode.EVIDENCE_INVALID)
         if (
             target is S.DELIVERING
-            and G.APPROVAL_REQUIRED in facts.checks
+            and (
+                G.APPROVAL_REQUIRED in facts.checks
+                or (
+                    mission.warrant is not None
+                    and ActionKind.PUBLISH_DRAFT in mission.warrant.scope.actions
+                )
+            )
             and G.APPROVAL_GRANTED not in facts.checks
         ):
             raise MissionError(MissionErrorCode.GATE_DENIED)

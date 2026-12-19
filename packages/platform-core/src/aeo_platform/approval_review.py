@@ -8,6 +8,7 @@ import unicodedata
 from uuid import UUID, uuid5
 
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionKind,
     DataClass,
     Principal,
@@ -16,6 +17,7 @@ from aeo_contracts.governance import (
     digest_tool_arguments,
 )
 from aeo_contracts.missions import AcceptanceKind, DeliveryKind, MissionState
+from aeo_contracts.pr_delivery import PRDeliveryPins
 from aeo_contracts.verification import EvidenceRecord, VerificationBinding, VerificationResult
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -30,6 +32,7 @@ from aeo_platform.authority import (
 from aeo_platform.config import runtime_redactor
 from aeo_platform.git_workspace import MAX_SNAPSHOT_BYTES, GitSnapshot, changed_paths, make_diff
 from aeo_platform.local_git_delivery import derive_head
+from aeo_platform.local_verified_delivery import VerifiedDeliveryDenied, draft_request, github_asset
 from aeo_platform.mission_models import MissionCheckpoint, MissionEvent
 from aeo_platform.mission_workspace_custody import _scope
 from aeo_platform.missions import _checkpoint_view, get_mission
@@ -132,7 +135,7 @@ def _safe_diff(baseline, candidate):
 async def _load(session, actor, decision_id, store):
     pending = await get_pending_approval(session, actor=actor, decision_id=decision_id)
     binding = pending.binding
-    _require(binding.action_kind is ActionKind.CREATE_PR and binding.artifact_digest is not None)
+    _require(binding.action_kind in DRAFT_ACTIONS and binding.artifact_digest is not None)
     _, local = await lock_authority(session, actor.tenant_id)
     policy = await current_policy(session, local)
     asset = next((item for item in policy.assets if item.asset_id == binding.asset_id), None)
@@ -330,6 +333,35 @@ async def _load(session, actor, decision_id, store):
         "diff": diff,
         "results": results,
     }
+    if binding.action_kind is ActionKind.PUBLISH_DRAFT:
+        metadata = await github_asset(session, binding)
+        _require(
+            pending.operation_id == uuid5(run, binding.action_kind.value)
+            and mission.spec.target.branch == f"aeo/{binding.mission_id}"
+            and len(head.oid) == 40
+            and "local_pr_fixture" not in metadata
+            and type(metadata.get("github_repository_id")) is int
+            and 0 < metadata["github_repository_id"] <= 2**63 - 1
+            and not metadata["external_id"].casefold().startswith("fixture/")
+            and DRAFT_ACTIONS <= set(asset.approval_actions)
+            and DRAFT_ACTIONS <= set(mission.warrant.scope.actions)
+        )
+        pins = PRDeliveryPins(
+            operation_id=pending.operation_id,
+            tenant_id=binding.tenant_id,
+            mission_id=binding.mission_id,
+            plan_version=binding.plan_version,
+            target=mission.spec.target,
+            artifact_digest=candidate.digest,
+            repository=metadata["external_id"],
+            repository_id=metadata["github_repository_id"],
+            head_commit=head.oid,
+        )
+        request = draft_request(
+            binding, mission.warrant.principal, pins, paths, binding.action_kind
+        )
+        _require(contract_digest(request) == binding.request_digest)
+        material.update(repository=pins.repository, repository_id=str(pins.repository_id))
     _require(runtime_redactor().document(material) == material)
     return {
         **material,
@@ -345,5 +377,7 @@ async def read_approval_review(
         return await _load(session, actor, decision_id, store)
     except AuthorityError:
         raise
+    except VerifiedDeliveryDenied:
+        raise AuthorityError(AuthorityErrorCode.CONFLICT) from None
     except Exception:
         raise AuthorityError(AuthorityErrorCode.UNAVAILABLE) from None

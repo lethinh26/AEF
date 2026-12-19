@@ -1,7 +1,8 @@
 # Durable draft PR delivery slice (M02)
 
 Internal service, disabled by default. An installed mission worker can opt in
-for an already published head (see `docs/runbooks/MISSION_RUNTIME.md`). The
+for an already published head or a separately authorized create-only branch
+and draft (see `docs/runbooks/MISSION_RUNTIME.md`). The
 existing GitHub observation client remains read-only.
 
 ## Contracts and entry point
@@ -10,7 +11,7 @@ existing GitHub observation client remains read-only.
   operation UUID, tenant, mission, plan, exact asset and artifact digest, GitHub
   repository slug and immutable numeric repository ID, base branch/commit,
   dedicated head branch and expected commit. Its canonical digest is the actual
-  CREATE_PR action argument digest. The deterministic draft body is a marker
+  draft action argument digest. The deterministic draft body is a marker
   derived from the operation UUID and the full pin digest; callers cannot
   choose arbitrary payloads.
 - `aeo_platform.pr_delivery.PRDeliveryService` uses an authenticated principal,
@@ -33,7 +34,7 @@ existing GitHub observation client remains read-only.
 | State | Interpretation and action |
 |---|---|
 | prepared | Immutable intent exists. Only an actual fresh successful permit claim may proceed. If the process died after claiming, this state cannot be replayed into dispatch with the consumed permit; operator investigation is required. |
-| blocked | A definite local pre-dispatch stop (e.g., pin mismatch or lost authority); no POST. Operator reviews, never reuses the operation. |
+| blocked | No PR POST. A branch push may have succeeded. Check publication audits and remote state; never reuse the operation. |
 | dispatching | Durable one-shot boundary committed; even a crash before transmitting is treated as ambiguous. Never dispatch again. |
 | uncertain | GET did not establish the external result, including absence, ambiguity, timeout or changed refs. Continue bounded read-only reconciliation or escalate. |
 | observed | Exactly one open draft was independently read with the expected marker, repo ID, refs and SHAs. Both live refs matched again. Number and canonical observation digest are immutable. |
@@ -61,9 +62,16 @@ credentials are used.
 
 The installed worker derives the head from the sealed verified workspace,
 waits for reviewed approvals under the live lease, and settles observed work
-through `LocalVerifiedDelivery`. Only the disposable test adapter can create
-a Git ref. External publication and exclusive branch ownership require a
-separately authorized publisher and repository controls.
+through `LocalVerifiedDelivery`. In `PUBLISH_DRAFT` mode a separate credential
+can create `aeo/<mission UUID>` over fixed GitHub HTTPS. The empty expected
+value in `--force-with-lease=<ref>:` means **absent only**, not permission
+to replace a ref. The worker commits a one-shot `delivery.github_branch.started`
+audit before push; a new-ref result plus matching remote reads are required for
+`delivery.github_branch.observed`. Both records are required for PR dispatch
+and settlement. A `prepared` intent with only a started audit is ambiguous;
+inspect GitHub without writing. PR reconciliation does not retry or compensate
+for branch publication. Synthetic Git pushes and controlled API tests are not
+live GitHub validation. Enforce exclusive branch ownership on the repository.
 GitHub's branch-based create endpoint cannot atomically compare the head SHA;
 a ref move between preflight and creation can cause an external PR whose
 pins do not match. The reconciliation path refuses to claim that as verified

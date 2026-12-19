@@ -1,6 +1,6 @@
-"""Verified PR admission for a disposable fixture or an independently published head.
+"""Verified PR admission for disposable, prepublished or create-only mission heads.
 
-Only the fixture can materialize a Git ref. Neither mode has Git push authority.
+The installed worker owns the push transport; this resolver gates each effect.
 """
 
 import asyncio
@@ -520,9 +520,39 @@ class PublishedRepository:
     asset_id: UUID
     repository: str
     repository_id: int
+    publish: bool = False
+
+    def eligible(self, mission, asset):
+        return not self.publish or (
+            ActionKind.PUBLISH_DRAFT in mission.spec.permissions.requested_actions
+            and ActionKind.PUBLISH_DRAFT in mission.warrant.scope.actions
+            and ActionKind.PUBLISH_DRAFT in asset.approval_actions
+        )
 
 
-async def _repository(session, binding, source):
+def draft_request(binding, principal, pins, paths, kind):
+    return ActionRequest(
+        principal=principal,
+        mission_id=binding.mission_id,
+        goal_id=binding.goal_id,
+        warrant_version=binding.warrant_version,
+        plan_version=binding.plan_version,
+        policy_version=binding.policy_version,
+        target=ActionTarget(
+            kind=kind,
+            asset_id=binding.asset_id,
+            environment=pins.target.environment,
+            args_digest=contract_digest(pins),
+            base_commit=pins.target.base_commit,
+            branch=pins.target.branch,
+            target_branch=pins.target.base_branch,
+            paths=paths,
+            artifact_digest=pins.artifact_digest,
+        ),
+    )
+
+
+async def github_asset(session, binding):
     row = await session.scalar(
         select(Asset)
         .where(
@@ -543,6 +573,12 @@ async def _repository(session, binding, source):
         and row.canonical_ref == f"https://github.com/{slug}"
     ):
         raise VerifiedDeliveryDenied("repository_identity_mismatch")
+    return metadata
+
+
+async def _repository(session, binding, source):
+    metadata = await github_asset(session, binding)
+    slug = metadata["external_id"]
     if isinstance(source, PublishedRepository):
         if not (
             (source.tenant_id, source.asset_id) == (binding.tenant_id, binding.asset_id)
@@ -611,23 +647,28 @@ class LocalVerifiedDelivery:
     ):
         binding = RuntimeBinding.model_validate(binding.model_dump(mode="python"))
         async with custody.sessions.begin() as session:
-            mission, _, _ = await _current(
+            mission, _, asset = await _current(
                 session, coordinator, binding, {MissionState.READY_TO_DELIVER}
             )
             slug = await _repository(session, binding, source)
             material = await load_verified_candidate(
                 session, custody, coordinator, binding, registry, verifier, runner
             )
+        kind = ActionKind.CREATE_PR
         if isinstance(source, PublishedRepository):
             if (
                 mission.spec.target.branch != f"aeo/{binding.mission_id}"
                 or mission.spec.outcome_measurement is not None
                 or len(material.head.oid) != 40
+                or not source.eligible(mission, asset)
             ):
                 raise VerifiedDeliveryDenied("published_branch_scope_denied")
             remote = source
             repository_id = source.repository_id
             operation = "published-github-draft"
+            if source.publish:
+                kind = ActionKind.PUBLISH_DRAFT
+                operation = kind.value
         else:
             remote = await DisposableGitRemote.create(
                 source,
@@ -650,25 +691,7 @@ class LocalVerifiedDelivery:
                 repository_id=repository_id,
                 head_commit=material.head.oid,
             )
-            request = ActionRequest(
-                principal=binding.principal,
-                mission_id=binding.mission_id,
-                goal_id=binding.goal_id,
-                warrant_version=binding.warrant_version,
-                plan_version=binding.plan_version,
-                policy_version=binding.policy_version,
-                target=ActionTarget(
-                    kind=ActionKind.CREATE_PR,
-                    asset_id=binding.asset_id,
-                    environment=pins.target.environment,
-                    args_digest=contract_digest(pins),
-                    base_commit=pins.target.base_commit,
-                    branch=pins.target.branch,
-                    target_branch=pins.target.base_branch,
-                    paths=material.paths,
-                    artifact_digest=pins.artifact_digest,
-                ),
-            )
+            request = draft_request(binding, binding.principal, pins, material.paths, kind)
             result = cls(
                 custody,
                 coordinator,
@@ -738,6 +761,7 @@ class LocalVerifiedDelivery:
                 and decision_record(row).action_digest == contract_digest(self.request)
                 and row.binding_digest is not None
                 and ActionKind.CREATE_PR in asset.approval_actions
+                and self.request.target.kind in asset.approval_actions
             ):
                 raise VerifiedDeliveryDenied("review_not_current")
             rows = await approval_rows(session, row.tenant_id, row.operation_id, row.binding_digest)
@@ -853,7 +877,11 @@ class LocalVerifiedDelivery:
             or mission.candidate_artifact_digest != self.pins.artifact_digest
             or (
                 isinstance(self.remote, PublishedRepository)
-                and self.remote.repository_id != self.pins.repository_id
+                and (
+                    self.remote.repository_id != self.pins.repository_id
+                    or not self.remote.eligible(mission, asset)
+                    or self.remote.publish != (self.request.target.kind is ActionKind.PUBLISH_DRAFT)
+                )
             )
             or ActionKind.CREATE_PR not in asset.approval_actions
             or await _repository(session, self.binding, self.remote) != self.pins.repository
@@ -977,7 +1005,11 @@ class LocalVerifiedDelivery:
             "pins": contract_digest(self.pins),
             "request": contract_digest(self.request),
             "provenance": self.material.head.provenance_digest,
-            "remote_id": str(self.remote.id),
+            "remote_id": str(
+                self.remote.repository_id
+                if isinstance(self.remote, PublishedRepository)
+                else self.remote.id
+            ),
             "head": self.material.head.oid,
             "base": self.material.head.base,
             "permit_id": str(permit.id),
@@ -985,6 +1017,10 @@ class LocalVerifiedDelivery:
             "lease_id": str(self.binding.resource_lease_id),
             "fence": self.binding.resource_lease_fence,
         }
+
+    def _audit_action(self, observed):
+        adapter = "github_branch" if isinstance(self.remote, PublishedRepository) else "local_git"
+        return f"delivery.{adapter}.{'observed' if observed else 'started'}"
 
     def _matches_audit(self, row, permit, *, observed=False):
         if row is None:
@@ -1001,8 +1037,7 @@ class LocalVerifiedDelivery:
             and row.correlation_id == self.pins.operation_id
             and row.resource_id == str(self.binding.mission_id)
             and row.actor == f"{self.binding.principal.type.value}:{self.binding.principal.id}"
-            and row.action
-            == ("delivery.local_git.observed" if observed else "delivery.local_git.started")
+            and row.action == self._audit_action(observed)
             and row.outcome == ("observed" if observed else "started")
             and row.details == details
         )
@@ -1106,7 +1141,7 @@ class LocalVerifiedDelivery:
             id=self._observed_id if observed else self._intent_id,
             tenant_id=self.binding.tenant_id,
             actor=f"{self.binding.principal.type.value}:{self.binding.principal.id}",
-            action="delivery.local_git.observed" if observed else "delivery.local_git.started",
+            action=self._audit_action(observed),
             resource_type="mission",
             resource_id=str(self.binding.mission_id),
             outcome="observed" if observed else "started",
@@ -1115,6 +1150,10 @@ class LocalVerifiedDelivery:
         )
 
     async def _observe(self):
+        if isinstance(self.remote, PublishedRepository):
+            return digest_tool_arguments(
+                {"kind": "github_branch_v1", "pins": contract_digest(self.pins)}
+            )
         return await self.remote.observe(self.pins, self.material.head, self.material.candidate)
 
     async def _observed_settlement(self, session):
@@ -1175,7 +1214,7 @@ class LocalVerifiedDelivery:
             and intent.created_at <= hold.started_at <= intent.updated_at
         ):
             raise VerifiedDeliveryDenied("delivery_settlement_binding_mismatch")
-        if isinstance(self.remote, PublishedRepository):
+        if isinstance(self.remote, PublishedRepository) and not self.remote.publish:
             provenance = {"kind": "published_github_draft_v1", "head": self.material.head.oid}
         else:
             started = await session.get(AuditEvent, self._intent_id)
@@ -1183,12 +1222,16 @@ class LocalVerifiedDelivery:
             if not self._matches_audit(started, row) or not self._matches_audit(
                 observed, row, observed=True
             ):
-                raise VerifiedDeliveryDenied("local_publication_evidence_missing")
+                raise VerifiedDeliveryDenied("publication_evidence_missing")
             if await self._observe() != observed.details["observation"]:
-                raise VerifiedDeliveryDenied("local_publication_evidence_mismatch")
+                raise VerifiedDeliveryDenied("publication_evidence_mismatch")
             provenance = {
-                "kind": "local_fixture_delivery_settlement_v1",
-                "local_git": observed.details["observation"],
+                "kind": "github_branch_delivery_v1"
+                if isinstance(self.remote, PublishedRepository)
+                else "local_fixture_delivery_settlement_v1",
+                "github_branch"
+                if isinstance(self.remote, PublishedRepository)
+                else "local_git": observed.details["observation"],
             }
         records = tuple(
             await session.scalars(
@@ -1248,6 +1291,39 @@ class LocalVerifiedDelivery:
         ):
             raise VerifiedDeliveryDenied("delivery_settlement_conflict")
         return permit, hold, settlement
+
+    async def publish_github_branch(self, remote, push):
+        if not (
+            isinstance(self.remote, PublishedRepository)
+            and self.remote.publish
+            and self.request.target.kind is ActionKind.PUBLISH_DRAFT
+            and remote.pins == self.pins
+        ):
+            raise VerifiedDeliveryDenied("branch_publication_not_installed")
+        await remote.preflight_publication()
+        async with self.custody.sessions.begin() as session:
+            permit, _ = await self._claimed(session)
+            await self._fresh(session)
+            if await session.get(AuditEvent, self._intent_id) is not None:
+                raise VerifiedDeliveryDenied("branch_publication_already_started")
+            session.add(self._audit(permit))
+        async with self.custody.sessions.begin() as session:
+            permit, deadline = await self._claimed(session)
+            started = await session.get(AuditEvent, self._intent_id)
+            if not self._matches_audit(started, permit) or await session.get(
+                AuditEvent, self._observed_id
+            ):
+                raise VerifiedDeliveryDenied("branch_publication_intent_mismatch")
+            loop = asyncio.get_running_loop()
+            stop_at = loop.time() + (deadline - await database_clock(session)).total_seconds()
+        if stop_at <= loop.time():
+            raise VerifiedDeliveryDenied("delivery_window_expired")
+        async with asyncio.timeout_at(stop_at):
+            await push()
+            await remote.preflight()
+        async with self.custody.sessions.begin() as session:
+            permit, _ = await self._claimed(session)
+            session.add(self._audit(permit, observation=await self._observe()))
 
     async def publish_for_claimed_intent(self):
         """Called only by controlled PR preflight, after actual gateway claim.
@@ -1316,7 +1392,7 @@ class LocalVerifiedDelivery:
             if intent.state != DeliveryState.PREPARED:
                 return False
             permit, _ = await self._claimed(session)
-            if isinstance(self.remote, PublishedRepository):
+            if isinstance(self.remote, PublishedRepository) and not self.remote.publish:
                 return True
             started = await session.get(AuditEvent, self._intent_id)
             observed = await session.get(AuditEvent, self._observed_id)

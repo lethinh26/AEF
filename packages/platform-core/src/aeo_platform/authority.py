@@ -17,6 +17,7 @@ from aeo_contracts.authority import (
 )
 from aeo_contracts.goals import GoalSpec
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionKind,
     ApprovalRecord,
     AssetACL,
@@ -38,7 +39,7 @@ from aeo_contracts.governance import (
     WarrantStatus,
     contract_digest,
 )
-from aeo_contracts.missions import MissionState
+from aeo_contracts.missions import DeliveryKind, MissionState
 from pydantic import ValidationError
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -69,6 +70,7 @@ ACTION_ACL = {
     ActionKind.BRANCH_PATCH: frozenset({"branch_write"}),
     ActionKind.RUN_TESTS: frozenset({"run_tests"}),
     ActionKind.CREATE_PR: frozenset({"create_pr"}),
+    ActionKind.PUBLISH_DRAFT: frozenset({"publish_branch", "create_pr"}),
 }
 BRANCH_ACTIONS = frozenset(ACTION_ACL)
 
@@ -237,6 +239,15 @@ async def publish_policy(
         # provision production or unsupported staging authority.
         if (
             not set(policy.organization_scope.actions) <= BRANCH_ACTIONS
+            or (
+                ActionKind.PUBLISH_DRAFT in policy.organization_scope.actions
+                and ActionKind.CREATE_PR not in policy.organization_scope.actions
+            )
+            or any(
+                ActionKind.PUBLISH_DRAFT in asset.scope.actions
+                and not DRAFT_ACTIONS <= set(asset.approval_actions)
+                for asset in policy.assets
+            )
             or set(policy.organization_scope.environments) != {Environment.SANDBOX}
             or policy.organization_scope.max_risk.rank > RiskClass.R1.rank
             or policy.organization_scope.max_autonomy.rank > AutonomyLevel.A2.rank
@@ -537,13 +548,18 @@ async def _asset_acl(session, tenant_id: UUID, asset_id: UUID):
     return acl
 
 
+def _action_acl_allowed(permissions: set[str], action: ActionKind) -> bool:
+    if action is ActionKind.READ_CODE:
+        return bool(permissions & READ_ACL)
+    required = ACTION_ACL.get(action)
+    return required is not None and required <= permissions
+
+
 def _allowed_acl(acl, principal: Principal, actions) -> bool:
     permissions = acl.get((principal.type.value, principal.id), set())
     if principal.type is PrincipalType.HUMAN_USER:
         return bool(permissions & READ_ACL)
-    return bool(actions) and all(
-        action in ACTION_ACL and bool(permissions & ACTION_ACL[action]) for action in actions
-    )
+    return bool(actions) and all(_action_acl_allowed(permissions, action) for action in actions)
 
 
 async def build_snapshot(
@@ -955,8 +971,11 @@ async def _pending(session, actor, row, global_row, local, now):
             MissionState.DELIVERING,
         }
         or (
-            binding.action_kind is ActionKind.CREATE_PR
-            and binding.artifact_digest != mission.verified_artifact_digest
+            binding.action_kind in DRAFT_ACTIONS
+            and (
+                mission.spec.delivery is not DeliveryKind.PULL_REQUEST
+                or binding.artifact_digest != mission.verified_artifact_digest
+            )
         )
     ):
         raise AuthorityError(AuthorityErrorCode.STALE)

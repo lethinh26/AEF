@@ -6,7 +6,7 @@ from uuid import UUID
 
 from aeo_contracts.authority import AuthorityPolicy
 from aeo_contracts.governance import (
-    ActionKind,
+    DRAFT_ACTIONS,
     Digest,
     FrozenContract,
     GovernanceControl,
@@ -246,7 +246,7 @@ async def approve_or_reject(
             pending = await get_pending_approval(session, actor=actor, decision_id=decision_id)
             if pending.binding_digest != request.binding_digest:
                 raise AuthorityError(AuthorityErrorCode.STALE)
-            if pending.binding.action_kind is ActionKind.CREATE_PR:
+            if pending.binding.action_kind in DRAFT_ACTIONS:
                 if request.review_digest is None:
                     raise AuthorityError(AuthorityErrorCode.CONFLICT)
                 review = await read_approval_review(
