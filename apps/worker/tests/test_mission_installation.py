@@ -3,20 +3,25 @@
 import asyncio
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
 
 import pytest
-from aeo_contracts.governance import Principal, PrincipalType, RiskClass
+from aeo_contracts.governance import ActionKind, Principal, PrincipalType, RiskClass
+from aeo_contracts.missions import DeliveryKind
+from aeo_contracts.pr_delivery import DeliveryState
 from aeo_contracts.verification import OwnerAuthority, RunnerProfile, TestRegistration
 from aeo_platform.docker_case_verifier import CLIAssertion, DockerCLIExecutor
+from aeo_platform.local_mission_executor import LocalExecutionDenied
 from aeo_platform.object_store import ArtifactStore
 from aeo_platform.outcome_observer import OutcomeSweep
 from aeo_platform.provider_secrets import ProviderMountManifest, SecretMount
 from aeo_platform.provider_transport import PinnedHTTPSTransport
 from aeo_platform.runtime_protocol import sha256_bytes
 from aeo_platform.verification import approve_test
+from aeo_worker import mission_runtime
 from aeo_worker.mission_runtime import (
+    GitHubDraft,
     InstalledMissionWorker,
     MissionInstallationError,
     MissionWorkerManifest,
@@ -125,6 +130,7 @@ def test_installed_composition_is_scoped_and_never_resolves_secret_on_startup(
     )
     executor = worker.dispatcher.executor
     assert worker.manifest.auto_schedule is False
+    assert executor.draft_delivery is None
     assert worker.dispatcher.assets == {manifest.asset_id}
     assert executor.starter.authority.policy.require_resource_lease
     assert executor.starter.sandbox_journal_root == manifest.sandbox_journal_root.resolve()
@@ -136,6 +142,141 @@ def test_installed_composition_is_scoped_and_never_resolves_secret_on_startup(
     assert len(executor.starter.tests.entries) == 1
     assert executor.public_tests == ()
     assert not (tmp_path / "fixture-key").exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"token_mount": name}
+        for name in ("fixture-key", "other-key", "provider-manifest.json", "protected-case.json")
+    ]
+    + [{"repository_id": True}, {"repository_id": 0}, {"repository": "fixture/repo"}],
+)
+def test_draft_rejects_mount_aliases_and_invalid_pins(installation, tmp_path, change):
+    manifest, provider, bodies = installation
+    draft = GitHubDraft(repository="org/project", repository_id=42, token_mount="pr-key")
+    with pytest.raises(MissionInstallationError):
+        compose_installed_worker(
+            async_sessionmaker(),
+            manifest.model_copy(update={"github_draft": draft.model_copy(update=change)}),
+            provider,
+            bodies,
+            root=tmp_path / "secrets",
+            store=ArtifactStore("fixture"),
+        )
+
+
+@pytest.fixture
+def draft_worker(installation, tmp_path):
+    manifest, provider, bodies = installation
+    root = tmp_path / "secrets"
+    draft = GitHubDraft(repository="org/project", repository_id=42, token_mount="pr-key")
+    return compose_installed_worker(
+        async_sessionmaker(),
+        manifest.model_copy(update={"github_draft": draft}),
+        provider,
+        bodies,
+        root=root,
+        store=ArtifactStore("fixture"),
+    )
+
+
+async def test_draft_admission_requires_time_policy_branch_and_pinned_asset(draft_worker):
+    executor = draft_worker.dispatcher.executor
+    binding = executor.draft_repository
+    config = SimpleNamespace(lease_seconds=60)
+    asset = SimpleNamespace(approval_actions=(ActionKind.CREATE_PR,))
+    row = SimpleNamespace(
+        canonical_ref="https://github.com/org/project",
+        metadata_json={
+            "provider": "github",
+            "external_id": "org/project",
+            "github_repository_id": 42,
+        },
+    )
+    session = SimpleNamespace(scalar=AsyncMock(return_value=row))
+    mission_id = uuid4()
+    spec = SimpleNamespace(
+        id=mission_id,
+        target=SimpleNamespace(branch=f"aeo/{mission_id}", base_commit="a" * 40),
+        resources=SimpleNamespace(max_elapsed_seconds=90),
+        delivery=DeliveryKind.PULL_REQUEST,
+        outcome_measurement=None,
+    )
+    warrant = SimpleNamespace(scope=SimpleNamespace(actions=(ActionKind.CREATE_PR,)))
+    mission = SimpleNamespace(spec=spec, warrant=warrant)
+    await executor.check_draft(session, binding, mission, config, asset, 30)
+    for target, key, value in (
+        (config, "lease_seconds", 30),
+        (spec.resources, "max_elapsed_seconds", 75),
+        (asset, "approval_actions", ()),
+        (spec.target, "branch", "aeo/shared"),
+        (row, "metadata_json", row.metadata_json | {"github_repository_id": 43}),
+    ):
+        original = getattr(target, key)
+        setattr(target, key, value)
+        with pytest.raises(LocalExecutionDenied, match="draft_not_eligible"):
+            await executor.check_draft(session, binding, mission, config, asset, 30)
+        setattr(target, key, original)
+    spec.outcome_measurement = object()
+    assert not executor.wants_draft(mission)
+
+
+@pytest.mark.parametrize("case", ["rejected", "no_permit", "blocked", "uncertain", "observed"])
+async def test_draft_requires_approval_and_independent_observation(
+    draft_worker, tmp_path, monkeypatch, case
+):
+    executor = draft_worker.dispatcher.executor
+    manifest = draft_worker.manifest
+    draft = manifest.github_draft
+    root = tmp_path / "secrets"
+    denied = mission_runtime.VerifiedDeliveryDenied
+    runtime = MagicMock()
+    runtime.wait_for_approval = AsyncMock(return_value=SimpleNamespace(event_id=uuid4()))
+    runtime.review_ready = AsyncMock(return_value=True)
+    if case == "rejected":
+        runtime.review_ready.side_effect = denied("rejected")
+    runtime.enter_delivering = AsyncMock()
+    runtime.complete_observed = AsyncMock()
+    permit = None if case == "no_permit" else object()
+    runtime.authorizer().authorize = AsyncMock(return_value=SimpleNamespace(permit=permit))
+    prepare = AsyncMock(return_value=runtime)
+    monkeypatch.setattr(mission_runtime.LocalVerifiedDelivery, "prepare", prepare)
+    read = MagicMock(return_value=b"synthetic\n")
+    monkeypatch.setattr(mission_runtime, "_read_mount", read)
+    installed = MagicMock()
+    monkeypatch.setattr(mission_runtime.GitHubPRDelivery, "installed", installed)
+    service = AsyncMock()
+    monkeypatch.setattr(mission_runtime, "PRDeliveryService", MagicMock(return_value=service))
+    initial = DeliveryState.BLOCKED if case == "blocked" else DeliveryState.UNCERTAIN
+    service.dispatch.return_value = SimpleNamespace(state=initial)
+    service.reconcile.return_value = (
+        SimpleNamespace(state=DeliveryState(case)) if case in {"observed", "uncertain"} else None
+    )
+    attempt = executor.draft_delivery(executor, SimpleNamespace(principal=uuid4()))
+    if case == "observed":
+        assert await attempt is runtime.complete_observed.return_value
+        runtime.complete_observed.assert_awaited_once()
+    else:
+        with pytest.raises(denied):
+            await attempt
+        runtime.complete_observed.assert_not_awaited()
+    runtime.review_ready.assert_awaited_once_with(runtime.wait_for_approval.return_value.event_id)
+    assert prepare.await_args.kwargs["source"] == mission_runtime.PublishedRepository(
+        manifest.tenant_id, manifest.asset_id, draft.repository, draft.repository_id
+    )
+    if case in {"rejected", "no_permit"}:
+        read.assert_not_called()
+        installed.assert_not_called()
+        service.dispatch.assert_not_awaited()
+    else:
+        read.assert_called_once_with(root, draft.token_mount, 8192)
+        installed.assert_called_once_with(runtime.pins, token="synthetic")
+        service.dispatch.assert_awaited_once_with(runtime.pins, runtime.request, permit)
+    if case in {"uncertain", "observed"}:
+        service.reconcile.assert_awaited_once_with(runtime.pins.operation_id)
+    else:
+        service.reconcile.assert_not_awaited()
 
 
 def test_installed_public_case_is_explicit_and_never_an_oracle(installation, tmp_path):
@@ -248,8 +389,12 @@ async def test_run_keeps_dispatch_and_outcome_sweeps_independent():
         await dispatch_started.wait()
         if observer.sweep.await_count == 1:
             return OutcomeSweep(
-                next_cursor=cursor, checked=1, reports=1, waiting_window=0,
-                waiting_evidence=0, failures=(),
+                next_cursor=cursor,
+                checked=1,
+                reports=1,
+                waiting_window=0,
+                waiting_evidence=0,
+                failures=(),
             )
         if observer.sweep.await_count == 2:
             raise RuntimeError("transient observer failure")

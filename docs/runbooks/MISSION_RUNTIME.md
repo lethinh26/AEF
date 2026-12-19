@@ -86,10 +86,107 @@ the worker does not automatically resume or repeat the provider operation.
 Lost authority cancels the in-process task and requests reconciliation.
 An allocation that fails before claim is fenced if still unclaimed, not if
 another worker already owns it. No stop/release/compensation proof is
-fabricated. The periodic sweep fences expired ownership. Successful local
+fabricated. The periodic sweep fences expired ownership. By default, successful local
 execution returns READY_TO_DELIVER, stops the execution heartbeat and
-leaves the resource occupied until trusted delivery/reconciliation. This
-worker does not publish a branch, create a PR, merge, or deploy.
+leaves the resource occupied until trusted delivery/reconciliation.
+
+## Optional GitHub draft PR
+
+Only enable this on a dedicated worker with an independent branch publisher.
+Add this field to the protected installation manifest (example values only):
+
+```json
+{
+  "github_draft": {
+    "repository": "example/project",
+    "repository_id": 123456,
+    "token_mount": "project-draft-token"
+  }
+}
+```
+
+1. Provision the same active repository asset for the installation tenant:
+   `canonical_ref=https://github.com/example/project`, metadata `provider=github`,
+   `external_id=example/project`, integer `github_repository_id=123456`. Run a
+   repository sync first: the observer records the numeric ID only for an exact
+   canonical match. Independently pin this ID in the manifest. Missing or
+   inconsistent identity prevents admission before provider work.
+   Do not set `local_pr_fixture` or use a `fixture/` slug.
+2. Mount a separate read-only token file under `/run/secrets`. Limit it to
+   this repository, metadata/contents read and pull requests write. Never use
+   observer, provider or Git credentials. The worker reads it only after a
+   permit is issued. No user-selected URL, transport, branch push, merge or deploy.
+3. Use a pull-request mission without outcome measurement, a SHA-1 base and
+   `aeo/<mission UUID>` as its dedicated branch. Require human approval for
+   `CREATE_PR` in asset policy and allow it in the warrant. Set scheduler
+   `lease_seconds` to at least 40 and longer than the verification estimate.
+   The review deadline leaves 30 seconds for delivery before the earliest
+   mission, lease hard or warrant deadline. Heartbeats
+   renew the lease, not the mission or warrant deadline.
+4. At WAITING_APPROVAL, inspect `GET /v1/approvals/{decision_id}/review`.
+   Before approving, have a separately authorized publisher create and protect
+   that branch at the exact `candidate_head`. It must use the sealed baseline
+   and candidate with `aeo_platform.local_git_delivery.derive_head`, tenant,
+   mission, plan version and verification digest. `CanonicalHead.objects`
+   contains the canonical Git objects. Recommitting a patch normally produces
+   a different ID. Use the offline handoff below. This worker neither
+   implements nor authorizes publication.
+5. Each reviewer checks paths, diff, base, head and test results and submits
+   their own binding and review digests via the approval API. The worker waits
+   up to five minutes, subject to earlier deadlines. Missing quorum, rejection
+   or revoked authority prevents the write.
+
+After authorization, the worker checks repository identity, both refs and
+prior PRs, then attempts at most one draft creation. It accepts only one
+independently observed open draft with matching marker, repository and commits.
+Only that evidence permits settlement and COMPLETED_WITHOUT_OUTCOME. A lost
+response triggers read-only reconciliation, never another POST. For unresolved
+intents follow `packages/platform-core/PR_DELIVERY_INTEGRATION.md`. Do not
+release capacity without independent shutdown evidence. To disable, stop new
+allocations, reconcile in-flight work, remove `github_draft` and its credential,
+then restart. This does not undo an existing PR.
+
+### Offline handoff to an authorized publisher
+
+Use an isolated SHA-1 Git clone containing the base, not the worker mirror.
+An operator with separate artifact read permissions needs the two sealed
+checkpoint `.tar` files and the authenticated review JSON. Match the run,
+tenant, mission and plan to the pending decision. The files are stored under
+`mission-workspaces/<tenant>/<mission>/<run>/<artifact-id>/<digest-hex>.tar`.
+In a trusted Python environment with `aeo_platform` installed, the following
+creates **unreferenced objects only** in that clone. Supply `tenant_id` and
+`mission_id` as UUIDs and `plan_version` as the approved integer.
+
+```python
+import json
+import subprocess
+from pathlib import Path
+from aeo_platform.git_workspace import GitSnapshot
+from aeo_platform.local_git_delivery import derive_head
+
+review = json.loads(Path("review.json").read_bytes())
+baseline = GitSnapshot.parse(Path("baseline.tar").read_bytes())
+candidate = GitSnapshot.parse(Path("candidate.tar").read_bytes())
+head = derive_head(baseline, candidate, tenant_id=tenant_id, mission_id=mission_id,
+                   plan_version=plan_version, verification_digest=review["verification_digest"])
+if (head.oid, head.base, baseline.digest, candidate.digest) != (
+    review["candidate_head"], review["base_commit"], review["baseline_digest"], review["artifact_digest"]
+):
+    raise ValueError("Review does not match the sealed objects")
+for expected, raw in head.objects:
+    header, body = raw.split(b"\0", 1)
+    kind = header.split()[0].decode("ascii")
+    actual = subprocess.check_output(["git", "hash-object", "-w", "-t", kind, "--stdin"], input=body)
+    if actual.decode("ascii").strip() != expected:
+        raise ValueError("Unexpected Git object ID")
+```
+
+Use a separate authorized, create-only publication process. If the branch
+already exists at a different SHA or the base has moved, do not approve or
+force-update. Never mount publisher credentials in the worker. A rejected,
+expired or blocked delivery can leave the single slot occupied: escalate for
+independent stop and ledger reconciliation, not a second dispatch. Automatic
+failure settlement and release are not provided by this worker.
 
 ## Evidence and remaining requirements
 

@@ -130,6 +130,8 @@ class ControlledGitHub:
         self.items.append(
             {
                 "number": 17,
+                "draft": True,
+                "state": "open",
                 "body": body["body"],
                 "head": {"ref": body["head"], "sha": head, "repo": repo},
                 "base": {"ref": body["base"], "sha": base, "repo": repo},

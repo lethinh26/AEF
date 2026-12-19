@@ -92,28 +92,16 @@ class MissionDispatcher:
             await worker.starter._plan(session, mission, binding, asset)
             await worker.starter._provider(session, binding, mission, asset)
             _, config = await _current_config(session, self.actor.tenant_id)
-            entries = [
-                entry
-                for criterion in mission.spec.acceptance
-                if criterion.required
-                for entry in worker.starter.tests.entries
-                if (
-                    entry.registration.tenant_id == binding.tenant_id
-                    and entry.registration.asset_id == binding.asset_id
-                    and entry.registration.command_ref == criterion.verifier_ref
-                    and entry.registration.verifier_id == worker.verifier_actor.id
-                    and entry.registration.runner_id == worker.runner_actor.id
-                )
-            ]
-            seconds = 2 * sum(entry.registration.timeout_seconds for entry in entries) + 10
+            seconds = worker.verification_seconds(binding, mission)
+            if worker.wants_draft(mission):
+                await worker.check_draft(session, binding, mission, config, asset, seconds)
             return (
                 config is not None
-                and len(entries) == sum(c.required for c in mission.spec.acceptance)
                 and 18 <= config.lease_seconds
                 and seconds < config.lease_seconds
                 and seconds + 15 < mission.spec.resources.max_elapsed_seconds
             )
-        except (AuthorityError, PortfolioError, StartDenied):
+        except (AuthorityError, LocalExecutionDenied, PortfolioError, StartDenied):
             return False
 
     async def schedule(self):

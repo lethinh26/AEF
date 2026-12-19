@@ -1,11 +1,16 @@
 """Dedicated delivery adapter. Observer credentials/client are never reused here."""
 
+import json
+from typing import Self
 from urllib.parse import quote
 
 import httpx
 from aeo_contracts.pr_delivery import PRDeliveryPins, PRObservation
 
 from aeo_github.client import GITHUB_API_BASE_URL, GITHUB_API_VERSION
+
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+_CHUNK_BYTES = 64 * 1024
 
 
 class RemoteDeliveryError(RuntimeError):
@@ -27,6 +32,10 @@ class GitHubPRDelivery:
         token: str | None = None,
     ):
         pins = PRDeliveryPins.model_validate(pins.model_dump(mode="python"))
+        if token is not None and (
+            not isinstance(token, str) or any(char in token for char in "\r\n\x00")
+        ):
+            raise ValueError("invalid_remote_token")
         self.pins = pins
         headers = {
             "Accept": "application/vnd.github+json",
@@ -45,17 +54,63 @@ class GitHubPRDelivery:
         )
         self._path = f"/repos/{pins.repository}"
 
+    @classmethod
+    def installed(cls, pins: PRDeliveryPins, *, token: str) -> Self:
+        if (
+            not isinstance(token, str)
+            or not 1 <= len(token) <= 8192
+            or any(not 33 <= ord(char) <= 126 for char in token)
+        ):
+            raise ValueError("invalid_remote_token")
+        return cls(
+            pins,
+            transport=httpx.AsyncHTTPTransport(trust_env=False, retries=0),
+            token=token,
+        )
+
     async def __aenter__(self):
         return self
 
     async def __aexit__(self, *exc):
         await self._client.aclose()
 
+    @staticmethod
+    async def _read_bounded(response: httpx.Response) -> bytes:
+        content_length = response.headers.get("content-length")
+        if content_length is not None:
+            raw = content_length.strip()
+            if raw.isascii() and raw.isdigit() and int(raw) > MAX_RESPONSE_BYTES:
+                raise RemoteDeliveryError("remote_response_too_large")
+        body = bytearray()
+        async for chunk in response.aiter_bytes(_CHUNK_BYTES):
+            if len(body) + len(chunk) > MAX_RESPONSE_BYTES:
+                raise RemoteDeliveryError("remote_response_too_large")
+            body.extend(chunk)
+        return bytes(body)
+
+    async def _get_json(self, suffix="", *, params=None):
+        error: str | None = None
+        try:
+            async with self._client.stream("GET", self._path + suffix, params=params) as response:
+                if response.status_code != 200:
+                    raise RemoteDeliveryError("remote_read_unavailable")
+                body = await self._read_bounded(response)
+                links = dict(response.links)
+        except RemoteDeliveryError:
+            raise
+        except httpx.HTTPError:
+            error = "remote_read_unavailable"
+        if error is not None:
+            raise RemoteDeliveryError(error)
+        try:
+            return json.loads(body.decode("utf-8")), links
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            error = "invalid_remote_payload"
+        raise RemoteDeliveryError(error)
+
     async def _get(self, suffix="", *, params=None):
-        response = await self._client.get(self._path + suffix, params=params)
-        if response.status_code != 200:
-            raise RemoteDeliveryError("remote_read_unavailable")
-        return response.json()
+        payload, _ = await self._get_json(suffix, params=params)
+        return payload
 
     def _repository_matches(self, repo):
         return (
@@ -85,8 +140,8 @@ class GitHubPRDelivery:
         owner = self.pins.repository.split("/")[0]
         result = []
         for page in range(1, 6):
-            response = await self._client.get(
-                self._path + "/pulls",
+            items, links = await self._get_json(
+                "/pulls",
                 params={
                     "head": f"{owner}:{self.pins.target.branch}",
                     "state": "all",
@@ -94,13 +149,10 @@ class GitHubPRDelivery:
                     "page": page,
                 },
             )
-            if response.status_code != 200:
-                raise RemoteDeliveryError("remote_read_unavailable")
-            items = response.json()
             if not isinstance(items, list) or len(items) > 100:
                 raise RemoteDeliveryError("invalid_remote_collection")
             result.extend(items)
-            if len(items) < 100 and "next" not in response.links:
+            if len(items) < 100 and "next" not in links:
                 return result
         raise RemoteDeliveryError("remote_collection_bound_exceeded")
 
@@ -114,25 +166,37 @@ class GitHubPRDelivery:
     async def create_once(self):
         # A successful POST response is not accepted as delivery evidence.
         # This method is called only after the durable one-shot boundary.
-        response = await self._client.post(
-            self._path + "/pulls",
-            json={
-                "title": f"AEO mission {self.pins.mission_id}",
-                "body": self.pins.marker,
-                "head": self.pins.target.branch,
-                "base": self.pins.target.base_branch,
-                "draft": True,
-            },
-        )
-        if response.status_code != 201:
-            raise RemoteDeliveryError("remote_create_unconfirmed")
+        error: str | None = None
+        try:
+            async with self._client.stream(
+                "POST",
+                self._path + "/pulls",
+                json={
+                    "title": f"AEO mission {self.pins.mission_id}",
+                    "body": self.pins.marker,
+                    "head": self.pins.target.branch,
+                    "base": self.pins.target.base_branch,
+                    "draft": True,
+                },
+            ) as response:
+                if response.status_code != 201:
+                    raise RemoteDeliveryError("remote_create_unconfirmed")
+                await self._read_bounded(response)
+        except RemoteDeliveryError:
+            raise
+        except httpx.HTTPError:
+            error = "remote_create_unconfirmed"
+        if error is not None:
+            raise RemoteDeliveryError(error)
 
     def _observation(self, item):
         if not isinstance(item, dict) or item.get("body") != self.pins.marker:
             return None
         head, base = item.get("head"), item.get("base")
         if not (
-            isinstance(head, dict)
+            item.get("state") == "open"
+            and item.get("draft") is True
+            and isinstance(head, dict)
             and isinstance(base, dict)
             and self._repository_matches(head.get("repo"))
             and self._repository_matches(base.get("repo"))
@@ -161,4 +225,9 @@ class GitHubPRDelivery:
         # Never choose arbitrarily among duplicate/corrupt matches.
         if len(items) != 1:
             return None
-        return self._observation(items[0])
+        observation = self._observation(items[0])
+        if observation is None:
+            return None
+        await self._check_ref(self.pins.target.base_branch, self.pins.target.base_commit)
+        await self._check_ref(self.pins.target.branch, self.pins.head_commit)
+        return observation
