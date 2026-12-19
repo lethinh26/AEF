@@ -19,9 +19,13 @@ from aeo_contracts.governance import ActionKind, ControlMode, DecisionOutcome, c
 from aeo_contracts.missions import MissionState
 from aeo_contracts.pr_delivery import DeliveryState, PRDeliveryPins, PRObservation
 from aeo_github.pr_delivery import GitHubPRDelivery
-from aeo_platform import missions
-from aeo_platform.authority import get_authority_status, list_pending_approvals
-from aeo_platform.local_verified_delivery import LocalVerifiedDelivery
+from aeo_platform import local_verified_delivery, missions
+from aeo_platform.authority import decide_approval, get_authority_status, list_pending_approvals
+from aeo_platform.local_verified_delivery import (
+    LocalVerifiedDelivery,
+    PublishedRepository,
+    VerifiedDeliveryDenied,
+)
 from aeo_platform.models import Asset
 from aeo_platform.pr_delivery import PRDeliveryDenied, PRDeliveryService
 from aeo_platform.pr_delivery_models import PRDeliveryIntent
@@ -93,6 +97,8 @@ class ControlledRemote:
         self.items.append(
             {
                 "number": 291,
+                "draft": True,
+                "state": "open",
                 "body": body["body"],
                 "head": {"repo": self.repo, "ref": body["head"], "sha": self.head_commit},
                 "base": {"repo": self.repo, "ref": body["base"], "sha": self.base_commit},
@@ -133,7 +139,8 @@ async def verified(authority_fixture):  # noqa: F811
     return authority, view, pins, request
 
 
-async def test_review_request_rolls_back_with_mission_event(verified, monkeypatch):
+@pytest.mark.parametrize("vote", ["approved", "rejected", "unreviewed"])
+async def test_review_request_rolls_back_and_waits_for_exact_quorum(verified, monkeypatch, vote):
     authority, view, pins, request = verified
     _, store = authority.gateway(pins.operation_id)
     status = await authority.run(get_authority_status, actor=authority.owner)
@@ -141,6 +148,9 @@ async def test_review_request_rolls_back_with_mission_event(verified, monkeypatc
         expires_at=view.warrant.expires_at, hard_deadline=view.warrant.expires_at
     )
     runtime = SimpleNamespace(
+        remote=PublishedRepository(
+            pins.tenant_id, pins.target.asset_id, pins.repository, pins.repository_id
+        ),
         coordinator=authority.owner,
         custody=authority.ledger,
         binding=SimpleNamespace(
@@ -180,6 +190,29 @@ async def test_review_request_rolls_back_with_mission_event(verified, monkeypatc
     assert pending.operation_id == pins.operation_id
     events = await authority.ledger.assert_audit()
     assert events[-1].policy_decision_id == pending.decision_id
+    monkeypatch.setattr(
+        local_verified_delivery,
+        "_current",
+        AsyncMock(return_value=(waiting.mission, lease, authority.policy.assets[0])),
+    )
+    with pytest.raises(VerifiedDeliveryDenied, match="review_event_mismatch"):
+        await LocalVerifiedDelivery.review_ready(runtime, uuid4())
+    for actor in authority.reviewers[:2]:
+        assert not await LocalVerifiedDelivery.review_ready(runtime, waiting.event_id)
+        approved = actor == reviewer or vote != "rejected"
+        await authority.run(
+            decide_approval,
+            actor=actor,
+            decision_id=pending.decision_id,
+            expected_binding_digest=pending.binding_digest,
+            approve=approved,
+            validated_review_digest=ARTIFACT if approved and vote != "unreviewed" else None,
+        )
+    if vote == "approved":
+        assert await LocalVerifiedDelivery.review_ready(runtime, waiting.event_id)
+    else:
+        with pytest.raises(VerifiedDeliveryDenied, match="review_rejected|validated_review"):
+            await LocalVerifiedDelivery.review_ready(runtime, waiting.event_id)
 
 
 @pytest.fixture

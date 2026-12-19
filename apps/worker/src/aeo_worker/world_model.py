@@ -31,7 +31,9 @@ def build_repository_claims(
         if field not in payload:
             continue
         value = payload[field]
-        canonical_value = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        canonical_value = json.dumps(
+            value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
         claim_id = uuid5(
             NAMESPACE_URL,
             f"aeo:claim:{tenant_id}:{subject_ref}:{predicate}:{canonical_value}",
@@ -50,6 +52,22 @@ def build_repository_claims(
             }
         )
     return claims
+
+
+def _github_repository_id(canonical_ref: str, payload: dict[str, Any]) -> int | None:
+    full_name = payload.get("full_name")
+    repository_id = payload.get("id")
+    if not (
+        isinstance(full_name, str)
+        and isinstance(canonical_ref, str)
+        and canonical_ref == f"https://github.com/{full_name}"
+        and len(full_name.split("/")) == 2
+        and all(part not in {"", ".", ".."} for part in full_name.split("/"))
+        and type(repository_id) is int
+        and 1 <= repository_id <= 2**63 - 1
+    ):
+        return None
+    return repository_id
 
 
 async def materialize_repository_observation(
@@ -85,6 +103,11 @@ async def materialize_repository_observation(
             "last_observed_at": observed_at.isoformat(),
         }
     )
+    repository_id = _github_repository_id(asset.canonical_ref, payload)
+    if repository_id is None:
+        asset_metadata.pop("github_repository_id", None)
+    else:
+        asset_metadata["github_repository_id"] = repository_id
     asset.metadata_json = asset_metadata
 
     claims = build_repository_claims(tenant_id, asset.canonical_ref, payload, observed_at)
@@ -131,8 +154,6 @@ async def materialize_repository_observation(
     await session.execute(
         insert(ClaimEvidence)
         .values(evidence_rows)
-        .on_conflict_do_nothing(
-            index_elements=["claim_id", "observation_id", "evidence_role"]
-        )
+        .on_conflict_do_nothing(index_elements=["claim_id", "observation_id", "evidence_role"])
     )
     return len(claims)

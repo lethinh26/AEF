@@ -5,6 +5,10 @@ not add a production Git push tool, credential, remote URL, API or worker
 registration. No migration is required (uses the existing mission, authority,
 budget, artifact, resource lease, PR intent and audit records).
 
+This document describes the disposable Git adapter only. The opt-in worker
+uses `PublishedRepository` instead and cannot call the fixture publication
+path. See `docs/runbooks/MISSION_RUNTIME.md` for the external prerequisites.
+
 ## Interface
 
 `aeo_platform.local_verified_delivery.LocalVerifiedDelivery.prepare(...)` takes

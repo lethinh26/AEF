@@ -1,9 +1,6 @@
-"""Trusted, fixture-only composition of verified custody, Git CAS and PR admission.
+"""Verified PR admission for a disposable fixture or an independently published head.
 
-This module deliberately has no HTTP transport, credential resolver, worker/API
-registration, or production Git push authority. The existing PR service may
-use this resolver/fence and call publish_for_claimed_intent in a controlled
-fixture preflight. All facts are derived from durable records and actual bytes.
+Only the fixture can materialize a Git ref. Neither mode has Git push authority.
 """
 
 import asyncio
@@ -59,6 +56,7 @@ from aeo_contracts.verification import (
 from sqlalchemy import select
 
 from aeo_platform.authority import (
+    approval_rows,
     database_clock,
     decision_record,
     effective_epoch,
@@ -98,7 +96,7 @@ from aeo_platform.verification import (
 )
 
 _STATES = {MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL, MissionState.DELIVERING}
-# Two logical operations: isolated local ref materialization and the PR action.
+# Two logical operations: establish the ref (materialize or verify) and the PR action.
 # The existing gateway atomically reserves these units before dispatch.
 _QUOTE = BudgetUnits(cost_microusd=0, requests=2, steps=2, seconds=30)
 
@@ -516,7 +514,15 @@ async def load_verified_candidate(
         raise VerifiedDeliveryDenied("verified_delivery_unavailable") from None
 
 
-async def _fixture_repository(session, binding):
+@dataclass(frozen=True, slots=True)
+class PublishedRepository:
+    tenant_id: UUID
+    asset_id: UUID
+    repository: str
+    repository_id: int
+
+
+async def _repository(session, binding, source):
     row = await session.scalar(
         select(Asset)
         .where(
@@ -528,25 +534,57 @@ async def _fixture_repository(session, binding):
         .with_for_update(read=True)
     )
     if row is None:
-        raise VerifiedDeliveryDenied("local_fixture_asset_required")
+        raise VerifiedDeliveryDenied("repository_unavailable")
     metadata = row.metadata_json
     slug = metadata.get("external_id")
-    # Explicit deployment fixture marker plus synthetic namespace. No live
-    # GitHub credential or repository can be selected by a model.
     if not (
-        metadata.get("local_pr_fixture") is True
-        and metadata.get("provider") == "github"
+        metadata.get("provider") == "github"
         and isinstance(slug, str)
-        and slug.startswith("fixture/")
         and row.canonical_ref == f"https://github.com/{slug}"
     ):
+        raise VerifiedDeliveryDenied("repository_identity_mismatch")
+    if isinstance(source, PublishedRepository):
+        if not (
+            (source.tenant_id, source.asset_id) == (binding.tenant_id, binding.asset_id)
+            and slug == source.repository
+            and not slug.casefold().startswith("fixture/")
+            and "local_pr_fixture" not in metadata
+            and type(metadata.get("github_repository_id")) is int
+            and metadata["github_repository_id"] == source.repository_id
+        ):
+            raise VerifiedDeliveryDenied("published_repository_not_installed")
+    elif metadata.get("local_pr_fixture") is not True or not slug.startswith("fixture/"):
         raise VerifiedDeliveryDenied("local_fixture_asset_required")
     return slug
 
 
+async def _require_review_receipts(session, approvals):
+    for approval in approvals:
+        details = await session.scalar(
+            select(AuditEvent.details).where(
+                AuditEvent.tenant_id == approval.tenant_id,
+                AuditEvent.action == "governance.approval.decided",
+                AuditEvent.correlation_id == approval.id,
+                AuditEvent.actor == f"human_user:{approval.approver_id}",
+                AuditEvent.resource_type == "governance",
+                AuditEvent.resource_id == str(approval.id),
+                AuditEvent.outcome == "recorded",
+            )
+        )
+        if not (
+            details
+            and details.get("decision_id") == str(approval.decision_id)
+            and details.get("operation_id") == str(approval.operation_id)
+            and details.get("binding_digest") == approval.binding_digest
+            and details.get("approved") is True
+            and re.fullmatch(r"sha256:[0-9a-f]{64}", details.get("validated_review_digest") or "")
+        ):
+            raise VerifiedDeliveryDenied("validated_review_required")
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class LocalVerifiedDelivery:
-    """Installed resolver and fence for one verified synthetic delivery operation."""
+    """Installed resolver and fence for one verified, repository-bound operation."""
 
     custody: WorkspaceCustody
     coordinator: Principal
@@ -555,7 +593,7 @@ class LocalVerifiedDelivery:
     verifier: Principal
     runner: Principal
     material: VerifiedCandidate
-    remote: DisposableGitRemote
+    remote: DisposableGitRemote | PublishedRepository
     pins: PRDeliveryPins
     request: ActionRequest
 
@@ -569,36 +607,47 @@ class LocalVerifiedDelivery:
         registry: ProtectedTestRegistry,
         verifier: Principal,
         runner: Principal,
-        source: GitSnapshotLoader,
+        source: GitSnapshotLoader | PublishedRepository,
     ):
         binding = RuntimeBinding.model_validate(binding.model_dump(mode="python"))
         async with custody.sessions.begin() as session:
             mission, _, _ = await _current(
                 session, coordinator, binding, {MissionState.READY_TO_DELIVER}
             )
-            slug = await _fixture_repository(session, binding)
+            slug = await _repository(session, binding, source)
             material = await load_verified_candidate(
                 session, custody, coordinator, binding, registry, verifier, runner
             )
-        remote = await DisposableGitRemote.create(
-            source,
-            material.baseline,
-            tenant_id=binding.tenant_id,
-            mission_id=binding.mission_id,
-            target=mission.spec.target,
-        )
+        if isinstance(source, PublishedRepository):
+            if (
+                mission.spec.target.branch != f"aeo/{binding.mission_id}"
+                or mission.spec.outcome_measurement is not None
+                or len(material.head.oid) != 40
+            ):
+                raise VerifiedDeliveryDenied("published_branch_scope_denied")
+            remote = source
+            repository_id = source.repository_id
+            operation = "published-github-draft"
+        else:
+            remote = await DisposableGitRemote.create(
+                source,
+                material.baseline,
+                tenant_id=binding.tenant_id,
+                mission_id=binding.mission_id,
+                target=mission.spec.target,
+            )
+            repository_id = (remote.id.int & (2**63 - 1)) or 1
+            operation = "local-fixture-pr-delivery"
         try:
             pins = PRDeliveryPins(
-                operation_id=uuid5(binding.run_id, "local-fixture-pr-delivery"),
+                operation_id=uuid5(binding.run_id, operation),
                 tenant_id=binding.tenant_id,
                 mission_id=binding.mission_id,
                 plan_version=binding.plan_version,
                 target=mission.spec.target,
                 artifact_digest=material.candidate.digest,
                 repository=slug,
-                # This ID belongs exclusively to the self-created synthetic
-                # repo; it is never a live GitHub repository identifier.
-                repository_id=(remote.id.int & (2**63 - 1)) or 1,
+                repository_id=repository_id,
                 head_commit=material.head.oid,
             )
             request = ActionRequest(
@@ -636,11 +685,13 @@ class LocalVerifiedDelivery:
                 await result._fresh(session)
             return result
         except BaseException:
-            remote.close()
+            if isinstance(remote, DisposableGitRemote):
+                remote.close()
             raise
 
     def close(self):
-        self.remote.close()
+        if isinstance(self.remote, DisposableGitRemote):
+            self.remote.close()
 
     def authorizer(self):
         return GatewayAuthorizer(self._store())
@@ -657,6 +708,52 @@ class LocalVerifiedDelivery:
     async def wait_for_approval(self):
         """Record the exact review request and WAITING_APPROVAL in one transaction."""
         return await self._advance(MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL)
+
+    async def review_ready(self, event_id: UUID) -> bool:
+        """Poll the exact event, not the tenant inbox. Only enter_delivering can grant."""
+        async with self.custody.sessions.begin() as session:
+            mission, _, asset = await _current(
+                session, self.coordinator, self.binding, {MissionState.WAITING_APPROVAL}
+            )
+            event = await session.get(MissionEvent, event_id)
+            if not (
+                event is not None
+                and event.tenant_id == self.binding.tenant_id
+                and event.mission_id == self.binding.mission_id
+                and event.sequence == mission.row_version
+                and event.state == MissionState.WAITING_APPROVAL
+                and event.policy_decision_id is not None
+            ):
+                raise VerifiedDeliveryDenied("review_event_mismatch")
+            row = await session.get(AuthorityDecision, event.policy_decision_id)
+            now = await database_clock(session)
+            if not (
+                row is not None
+                and row.tenant_id == self.binding.tenant_id
+                and row.operation_id == self.pins.operation_id
+                and row.outcome == DecisionOutcome.REQUIRE_APPROVAL
+                and row.authority_epoch == self.binding.authority_epoch
+                and row.approval_deadline is not None
+                and now < row.approval_deadline
+                and decision_record(row).action_digest == contract_digest(self.request)
+                and row.binding_digest is not None
+                and ActionKind.CREATE_PR in asset.approval_actions
+            ):
+                raise VerifiedDeliveryDenied("review_not_current")
+            rows = await approval_rows(session, row.tenant_id, row.operation_id, row.binding_digest)
+            if any(
+                reply.status != "approved"
+                or reply.decision_id != row.id
+                or reply.consumed_at is not None
+                or not reply.decided_at <= now < reply.expires_at
+                for reply in rows
+            ):
+                raise VerifiedDeliveryDenied("review_rejected_or_invalid")
+            if len({reply.approver_id for reply in rows}) < asset.approval_count:
+                return False
+            if isinstance(self.remote, PublishedRepository):
+                await _require_review_receipts(session, rows)
+            return True
 
     async def enter_delivering(self):
         """Require live action approval and reserve the actual delivery quote."""
@@ -678,7 +775,7 @@ class LocalVerifiedDelivery:
             )
 
     async def settle_observed(self):
-        """Charge only the exact observed fixture effects; never retry a write."""
+        """Charge only the exact observed effects; never retry a write."""
         async with self.custody.sessions.begin() as session:
             await self._live(session, {MissionState.DELIVERING})
             permit, hold, settlement = await self._observed_settlement(session)
@@ -698,7 +795,7 @@ class LocalVerifiedDelivery:
             return settled
 
     async def complete_observed(self):
-        """Finish the local fixture only when no outcome measurement is specified.
+        """Finish delivery only when no outcome measurement is specified.
 
         Accounting is durable even if the subsequent transition is denied.
         Keep the allocation pending independent shutdown reconciliation.
@@ -741,7 +838,7 @@ class LocalVerifiedDelivery:
         )
         if (
             material != self.material
-            or await _fixture_repository(session, self.binding) != self.pins.repository
+            or await _repository(session, self.binding, self.remote) != self.pins.repository
         ):
             raise VerifiedDeliveryDenied("delivery_pins_changed")
         return material
@@ -754,8 +851,12 @@ class LocalVerifiedDelivery:
             or mission.spec.target != self.pins.target
             or mission.verified_artifact_digest != self.pins.artifact_digest
             or mission.candidate_artifact_digest != self.pins.artifact_digest
+            or (
+                isinstance(self.remote, PublishedRepository)
+                and self.remote.repository_id != self.pins.repository_id
+            )
             or ActionKind.CREATE_PR not in asset.approval_actions
-            or await _fixture_repository(session, self.binding) != self.pins.repository
+            or await _repository(session, self.binding, self.remote) != self.pins.repository
         ):
             raise VerifiedDeliveryDenied("delivery_pins_changed")
         return mission, lease
@@ -775,9 +876,11 @@ class LocalVerifiedDelivery:
                 return None
             await self._fresh(session)
             mission, lease = await self._live(session)
-            if await session.get(
-                AuditEvent, self._intent_id
-            ) is not None or not await self.remote.absent(self.pins, self.material.head):
+            if await session.get(AuditEvent, self._intent_id) is not None:
+                return None
+            if isinstance(self.remote, DisposableGitRemote) and not await self.remote.absent(
+                self.pins, self.material.head
+            ):
                 return None
             now = await database_clock(session)
             deadline = min(lease.expires_at, _hard_deadline(mission, lease))
@@ -801,7 +904,7 @@ class LocalVerifiedDelivery:
                 sandbox_attested=True,
                 data_policy_allowed=True,
                 lease_available=True,
-                # Fixed one-operation local fixture, no shared/live endpoint.
+                # One operation per mission; remote preflight failures never retry the write.
                 rate_available=True,
                 evidence_ready=True,
                 reservation=_QUOTE,
@@ -981,6 +1084,8 @@ class LocalVerifiedDelivery:
             and hold.month_start == utc_month_start(now)
         ):
             raise VerifiedDeliveryDenied("delivery_budget_or_approval_missing")
+        if isinstance(self.remote, PublishedRepository):
+            await _require_review_receipts(session, approvals)
         deadline = min(
             hold.expires_at,
             hold.started_at + timedelta(seconds=hold.amount.seconds),
@@ -1070,14 +1175,21 @@ class LocalVerifiedDelivery:
             and intent.created_at <= hold.started_at <= intent.updated_at
         ):
             raise VerifiedDeliveryDenied("delivery_settlement_binding_mismatch")
-        started = await session.get(AuditEvent, self._intent_id)
-        observed = await session.get(AuditEvent, self._observed_id)
-        if not self._matches_audit(started, row) or not self._matches_audit(
-            observed, row, observed=True
-        ):
-            raise VerifiedDeliveryDenied("local_publication_evidence_missing")
-        if await self._observe() != observed.details["observation"]:
-            raise VerifiedDeliveryDenied("local_publication_evidence_mismatch")
+        if isinstance(self.remote, PublishedRepository):
+            provenance = {"kind": "published_github_draft_v1", "head": self.material.head.oid}
+        else:
+            started = await session.get(AuditEvent, self._intent_id)
+            observed = await session.get(AuditEvent, self._observed_id)
+            if not self._matches_audit(started, row) or not self._matches_audit(
+                observed, row, observed=True
+            ):
+                raise VerifiedDeliveryDenied("local_publication_evidence_missing")
+            if await self._observe() != observed.details["observation"]:
+                raise VerifiedDeliveryDenied("local_publication_evidence_mismatch")
+            provenance = {
+                "kind": "local_fixture_delivery_settlement_v1",
+                "local_git": observed.details["observation"],
+            }
         records = tuple(
             await session.scalars(
                 select(AuditEvent)
@@ -1110,11 +1222,10 @@ class LocalVerifiedDelivery:
             raise VerifiedDeliveryDenied("pr_observation_audit_missing")
         evidence = digest_tool_arguments(
             {
-                "kind": "local_fixture_delivery_settlement_v1",
+                **provenance,
                 "pins": intent.pin_digest,
                 "permit": row.digest,
                 "reservation_id": str(hold.id),
-                "local_git": observed.details["observation"],
                 "pr_observation": intent.evidence_digest,
                 "pr_audit_id": str(records[0].id),
                 "observed_at": intent.updated_at.isoformat(),
@@ -1145,6 +1256,8 @@ class LocalVerifiedDelivery:
         existing intent can read/record exact evidence, but never repeat CAS.
         Hold the current tenant authority lock during the bounded local CAS.
         """
+        if not isinstance(self.remote, DisposableGitRemote):
+            raise VerifiedDeliveryDenied("local_publication_only")
         async with self.custody.sessions.begin() as session:
             permit, _ = await self._claimed(session)
             await self._fresh(session)
@@ -1203,6 +1316,8 @@ class LocalVerifiedDelivery:
             if intent.state != DeliveryState.PREPARED:
                 return False
             permit, _ = await self._claimed(session)
+            if isinstance(self.remote, PublishedRepository):
+                return True
             started = await session.get(AuditEvent, self._intent_id)
             observed = await session.get(AuditEvent, self._observed_id)
             if not self._matches_audit(started, permit) or not self._matches_audit(
@@ -1359,7 +1474,12 @@ class _DeliveryLifecycleGate:
             if target is not MissionState.WAITING_APPROVAL:
                 return None
             pending_id = decision.decision_id
-            approval_deadline = min(now + APPROVAL_WINDOW, _hard_deadline(mission, lease))
+            latest = _hard_deadline(mission, lease)
+            if isinstance(runtime.remote, PublishedRepository):
+                latest -= timedelta(seconds=_QUOTE.seconds)
+            approval_deadline = min(now + APPROVAL_WINDOW, latest)
+            if approval_deadline <= now:
+                return None
             await persist_decision(
                 session,
                 decision,
@@ -1376,7 +1496,9 @@ class _DeliveryLifecycleGate:
             approval_deadline = pending.approval_deadline
         deadline = min(lease.expires_at, resolved.state.snapshot.valid_until, approval_deadline)
         evidence = {
-            "kind": "local_fixture_delivery_gate_v1",
+            "kind": "published_github_draft_gate_v1"
+            if isinstance(runtime.remote, PublishedRepository)
+            else "local_fixture_delivery_gate_v1",
             "pins": contract_digest(runtime.pins),
             "checkpoint": runtime.material.checkpoint_digest,
             "verification": runtime.material.verification_digest,

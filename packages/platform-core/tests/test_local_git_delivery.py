@@ -47,6 +47,30 @@ async def material(repository_fixture):
     return root, git, loader, baseline, candidate, head, pins, remote
 
 
+async def test_publisher_can_rebuild_reviewed_commit_without_moving_refs(local_repository):  # noqa: F811
+    _, git, loader, baseline, candidate, head, pins, remote = await material(local_repository)
+    try:
+        rebuilt = derive_head(
+            GitSnapshot.parse(baseline.artifact),
+            GitSnapshot.parse(candidate.artifact),
+            tenant_id=pins.tenant_id,
+            mission_id=pins.mission_id,
+            plan_version=pins.plan_version,
+            verification_digest="sha256:" + "a" * 64,
+        )
+        refs = git("show-ref")
+        for expected, raw in rebuilt.objects:
+            header, body = raw.split(b"\0", 1)
+            kind = header.split()[0].decode("ascii")
+            actual = git("hash-object", "-w", "-t", kind, "--stdin", data=body)
+            assert actual.strip().decode() == expected
+        assert rebuilt.oid == head.oid == pins.head_commit
+        assert (await loader.load(head.oid)).as_dict() == candidate.as_dict()
+        assert git("show-ref") == refs
+    finally:
+        remote.close()
+
+
 async def test_real_git_commit_is_canonical_and_published_once(local_repository):  # noqa: F811
     root, git, _, baseline, candidate, head, pins, remote = await material(local_repository)
     try:

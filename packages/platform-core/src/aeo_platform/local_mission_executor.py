@@ -6,18 +6,22 @@ This is an at-most-once bounded local execution, not process-loss recovery.
 """
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from uuid import UUID, uuid5
 
 from aeo_contracts.governance import (
+    ActionKind,
     Principal,
     PrincipalType,
     contract_digest,
     digest_tool_arguments,
 )
 from aeo_contracts.missions import (
+    DeliveryKind,
     GateCheck,
+    MissionMutationResult,
     MissionReason,
     MissionState,
     TransitionCommand,
@@ -27,16 +31,23 @@ from aeo_contracts.portfolio import LeaseState
 from aeo_contracts.runtime import RuntimeBinding, RuntimeReason, RuntimeTask
 from sqlalchemy import select
 
-from aeo_platform.authority import database_clock, lock_authority
+from aeo_platform.authority import current_policy, database_clock, lock_authority
 from aeo_platform.docker_case_verifier import DockerProtectedRunner
 from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.local_mission_verification import LocalMissionVerifier
+from aeo_platform.local_verified_delivery import (
+    _QUOTE,
+    PublishedRepository,
+    VerifiedDeliveryDenied,
+    _repository,
+)
 from aeo_platform.mission_workspace_custody import WorkspaceCustody, _current
 from aeo_platform.missions import get_mission, transition_mission
 from aeo_platform.models import AuditEvent
 from aeo_platform.native_runtime import NativeRuntime
 from aeo_platform.outcome_observer import OutcomeObserver
 from aeo_platform.portfolio import (
+    _current_config,
     get_resource_lease,
     heartbeat_resource_lease,
     request_lease_reconciliation,
@@ -121,6 +132,55 @@ class LocalMissionExecutor:
     outcome_observer: OutcomeObserver | None = field(default=None, repr=False)
     heartbeat_seconds: int = 2
     tool_runner_actor: Principal = field(kw_only=True)
+    draft_repository: PublishedRepository | None = field(default=None, kw_only=True)
+    draft_delivery: (
+        Callable[["LocalMissionExecutor", RuntimeBinding], Awaitable[MissionMutationResult]] | None
+    ) = field(default=None, kw_only=True, repr=False)
+
+    def wants_draft(self, mission):
+        return (
+            self.draft_delivery is not None
+            and mission.spec.delivery is DeliveryKind.PULL_REQUEST
+            and mission.spec.outcome_measurement is None
+        )
+
+    def verification_seconds(self, binding, mission):
+        seconds = 10
+        for criterion in mission.spec.acceptance:
+            if not criterion.required:
+                continue
+            for entry in self.starter.tests.entries:
+                registration = entry.registration
+                if (
+                    registration.tenant_id == binding.tenant_id
+                    and registration.asset_id == binding.asset_id
+                    and registration.command_ref == criterion.verifier_ref
+                    and registration.verifier_id == self.verifier_actor.id
+                    and registration.runner_id == self.runner_actor.id
+                ):
+                    seconds += 2 * registration.timeout_seconds
+                    break
+            else:
+                raise LocalExecutionDenied("independent_oracle_not_installed")
+        return seconds
+
+    async def check_draft(self, session, binding, mission, config, asset, seconds):
+        if not (
+            config is not None
+            and config.lease_seconds >= _QUOTE.seconds + 10
+            and seconds + 15 + _QUOTE.seconds < mission.spec.resources.max_elapsed_seconds
+            and asset is not None
+            and ActionKind.CREATE_PR in asset.approval_actions
+            and mission.spec.target.branch == f"aeo/{mission.spec.id}"
+            and len(mission.spec.target.base_commit) == 40
+            and mission.warrant is not None
+            and ActionKind.CREATE_PR in mission.warrant.scope.actions
+        ):
+            raise LocalExecutionDenied("draft_not_eligible")
+        try:
+            await _repository(session, binding, self.draft_repository)
+        except VerifiedDeliveryDenied:
+            raise LocalExecutionDenied("draft_not_eligible") from None
 
     def __post_init__(self):
         identities = (
@@ -139,6 +199,7 @@ class LocalMissionExecutor:
             or self.starter.sessions is not self.custody.sessions
             or not isinstance(self.starter.authority.policy.providers, PostgresProviderRegistry)
             or not self.allowed_profile_digests
+            or (self.draft_repository is None) != (self.draft_delivery is None)
             or type(self.heartbeat_seconds) is not int
             or not 1 <= self.heartbeat_seconds <= 3
         ):
@@ -168,16 +229,15 @@ class LocalMissionExecutor:
                 self.tool_runner_actor.id,
             }:
                 raise LocalExecutionDenied("independent_identity_required")
-            for criterion in mission.spec.acceptance:
-                if criterion.required and not any(
-                    entry.registration.tenant_id == binding.tenant_id
-                    and entry.registration.asset_id == binding.asset_id
-                    and entry.registration.command_ref == criterion.verifier_ref
-                    and entry.registration.verifier_id == self.verifier_actor.id
-                    and entry.registration.runner_id == self.runner_actor.id
-                    for entry in self.starter.tests.entries
-                ):
-                    raise LocalExecutionDenied("independent_oracle_not_installed")
+            seconds = self.verification_seconds(binding, mission)
+            if self.wants_draft(mission):
+                _, local = await lock_authority(session, binding.tenant_id)
+                policy = await current_policy(session, local)
+                asset = next(
+                    (item for item in policy.assets if item.asset_id == binding.asset_id), None
+                )
+                _, config = await _current_config(session, binding.tenant_id)
+                await self.check_draft(session, binding, mission, config, asset, seconds)
             if mission.spec.outcome_measurement is not None:
                 if self.outcome_observer is None:
                     raise LocalExecutionDenied("outcome_baseline_required")
@@ -202,8 +262,8 @@ class LocalMissionExecutor:
         try:
             done, _ = await asyncio.wait((work, heartbeat), return_when=asyncio.FIRST_COMPLETED)
             if heartbeat in done:
-                # Never continue an operation on lost ownership, even if a
-                # result arrived simultaneously. Unknown effects stay occupied.
+                if work in done and work.result().state is MissionState.COMPLETED_WITHOUT_OUTCOME:
+                    return work.result()
                 if not work.done():
                     work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
@@ -340,9 +400,18 @@ class LocalMissionExecutor:
             current, lease, _ = await _current(
                 session, self.coordinator, binding, {MissionState.READY_TO_DELIVER}
             )
+        if self.wants_draft(current):
+            completed = await self.draft_delivery(self, binding)
             return LocalExecutionResult(
-                binding.mission_id, binding.run_id, current.state, result.reason, lease.state
+                binding.mission_id,
+                binding.run_id,
+                completed.mission.state,
+                result.reason,
+                LeaseState.RECONCILIATION_REQUIRED,
             )
+        return LocalExecutionResult(
+            binding.mission_id, binding.run_id, current.state, result.reason, lease.state
+        )
 
     async def _stop(self, binding: RuntimeBinding, reason: RuntimeReason):
         """Record an observed blocker, not a fabricated physical stop proof."""

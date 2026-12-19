@@ -1,7 +1,8 @@
 # Durable draft PR delivery slice (M02)
 
-Internal service, disabled by default: no API endpoint, worker wiring, credentials,
-or external request is installed. The existing GitHub observation client remains read-only.
+Internal service, disabled by default. An installed mission worker can opt in
+for an already published head (see `docs/runbooks/MISSION_RUNTIME.md`). The
+existing GitHub observation client remains read-only.
 
 ## Contracts and entry point
 
@@ -20,12 +21,12 @@ or external request is installed. The existing GitHub observation client remains
   mission state DELIVERING, warrant, artifact and asset mapping; it claims the
   actual PostgreSQL permit and budget exactly once. The final local boundary
   rechecks authority epoch, time, budget hold and the supplied execution fence.
-- `aeo_github.pr_delivery.GitHubPRDelivery` is a separate adapter with required
-  explicit transport injection. It checks the repository ID, exact remote base
+- `aeo_github.pr_delivery.GitHubPRDelivery.installed` binds a separate token to
+  the fixed GitHub transport. It checks the repository ID, exact remote base
   and head refs/commits, and a bounded list of all PRs for the mission branch.
   It sends one POST for a draft PR. No redirects, arbitrary API URL, inherited
   proxy environment, automatic retry loop or reuse of observer credentials.
-  Installation must supply a tenant/asset-bound transport with retries disabled.
+  Tests inject a controlled transport and do not contact GitHub.
 
 ## Recovery states
 
@@ -35,7 +36,7 @@ or external request is installed. The existing GitHub observation client remains
 | blocked | A definite local pre-dispatch stop (e.g., pin mismatch or lost authority); no POST. Operator reviews, never reuses the operation. |
 | dispatching | Durable one-shot boundary committed; even a crash before transmitting is treated as ambiguous. Never dispatch again. |
 | uncertain | GET did not establish the external result, including absence, ambiguity, timeout or changed refs. Continue bounded read-only reconciliation or escalate. |
-| observed | Exactly one PR on that branch was independently read from the repository with the expected marker, repo ID, refs and SHAs. Number and canonical observation digest are immutable. |
+| observed | Exactly one open draft was independently read with the expected marker, repo ID, refs and SHAs. Both live refs matched again. Number and canonical observation digest are immutable. |
 
 Use `reconcile(operation_id)` from the original authenticated principal with
 current repository read rights and the exact adapter pins. This performs GET
@@ -58,16 +59,14 @@ fixture commits PR state then raises a read timeout, temporarily hides the PR,
 and recovers with a new service and client. No live external connections or
 credentials are used.
 
-Remaining production work: a trusted integration must derive the head commit
-from the sealed, verified workspace, prove the exact changed paths and commit
-provenance, publish it under a separately authorized fenced Git operation,
-provide a lease/fence and scoped non-retrying GitHub credential transport,
-and enforce branch ownership/immutability across missions and tenants.
+The installed worker derives the head from the sealed verified workspace,
+waits for reviewed approvals under the live lease, and settles observed work
+through `LocalVerifiedDelivery`. Only the disposable test adapter can create
+a Git ref. External publication and exclusive branch ownership require a
+separately authorized publisher and repository controls.
 GitHub's branch-based create endpoint cannot atomically compare the head SHA;
 a ref move between preflight and creation can cause an external PR whose
 pins do not match. The reconciliation path refuses to claim that as verified
-delivery. External reconciliation evidence is intentionally separate from
-mission lifecycle transition, accounting settlement and outcome observation:
-these must be wired to trusted services and must preserve uncertainty. Started
-budget reservations remain held; this slice does not settle or release them.
-No public/model-facing endpoint or production delivery claim is made.
+delivery. Unconfirmed writes retain their holds. Read-only recovery alone
+does not complete the mission or release capacity. No public/model-facing
+write endpoint or live deployment is implied.

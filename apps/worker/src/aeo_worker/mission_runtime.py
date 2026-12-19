@@ -2,19 +2,21 @@
 
 One installation owns one tenant/asset and one active dispatch. It consumes
 actual scheduler leases, never a model/API-supplied runtime identity or path.
-No deployment or external delivery is performed by this worker.
+Only a separately configured installation may open a draft on an existing ref.
 """
 
 import asyncio
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
 import structlog
 from aeo_contracts.governance import Digest, FrozenContract, Principal, PrincipalType
+from aeo_contracts.pr_delivery import DeliveryState
 from aeo_contracts.providers import ProviderName
-from aeo_contracts.runtime import MAX_REQUEST_BYTES
+from aeo_contracts.runtime import MAX_REQUEST_BYTES, RuntimeBinding
 from aeo_contracts.verification import (
     MAX_ORACLE_BYTES,
     CommandRef,
@@ -23,18 +25,25 @@ from aeo_contracts.verification import (
     TestApproval,
     TestRegistration,
 )
-from aeo_platform.authority_gateway import load_runtime_snapshot
+from aeo_github.pr_delivery import GitHubPRDelivery
+from aeo_platform.authority_gateway import APPROVAL_WINDOW, load_runtime_snapshot
 from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
 from aeo_platform.docker_case_verifier import CLIAssertion, CLIOracle, DockerCLIExecutor
 from aeo_platform.git_workspace import GitSnapshotLoader
 from aeo_platform.local_mission_executor import LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
+from aeo_platform.local_verified_delivery import (
+    LocalVerifiedDelivery,
+    PublishedRepository,
+    VerifiedDeliveryDenied,
+)
 from aeo_platform.logging import configure_logging
 from aeo_platform.mission_dispatch import MissionDispatcher
 from aeo_platform.mission_workspace_custody import WorkspaceCustody
 from aeo_platform.object_store import ArtifactStore
 from aeo_platform.outcome_observer import OutcomeObserver
+from aeo_platform.pr_delivery import PRDeliveryService
 from aeo_platform.provider_registry import PostgresProviderRegistry
 from aeo_platform.provider_secrets import (
     MountedProviderSecrets,
@@ -69,6 +78,23 @@ class PublicCase(FrozenContract):
     case: CLIAssertion = Field(repr=False)
 
 
+class GitHubDraft(FrozenContract):
+    repository: Annotated[
+        str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}$")
+    ]
+    repository_id: Annotated[int, Field(strict=True, ge=1, le=2**63 - 1)]
+    token_mount: MountName = Field(repr=False)
+
+    @model_validator(mode="after")
+    def real_repository(self):
+        if self.repository.casefold().startswith("fixture/") or self.repository.split("/")[1] in {
+            ".",
+            "..",
+        }:
+            raise ValueError("Invalid installed GitHub repository")
+        return self
+
+
 class MissionWorkerManifest(FrozenContract):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
     tenant_id: UUID
@@ -93,6 +119,7 @@ class MissionWorkerManifest(FrozenContract):
     oracles: tuple[OracleMount, ...] = Field(min_length=1, max_length=16, repr=False)
     public_cases: tuple[PublicCase, ...] = Field(default=(), max_length=8, repr=False)
     auto_schedule: bool = Field(default=False, strict=True)
+    github_draft: GitHubDraft | None = None
     poll_seconds: Annotated[int, Field(strict=True, ge=1, le=30)] = 2
     schedule_seconds: Annotated[int, Field(strict=True, ge=10, le=300)] = 30
 
@@ -103,6 +130,8 @@ class MissionWorkerManifest(FrozenContract):
             actors.append(self.outcome_observer_id)
         owner = self.owner_authority
         names = [self.provider_manifest_name, *(item.mount_name for item in self.oracles)]
+        if self.github_draft is not None:
+            names.append(self.github_draft.token_mount)
         if (
             len(set(actors)) != len(actors)
             or owner.owner.id in actors
@@ -201,6 +230,49 @@ class InstalledMissionWorker:
             await asyncio.sleep(self.manifest.poll_seconds)
 
 
+async def _deliver_draft(
+    executor: LocalMissionExecutor,
+    binding: RuntimeBinding,
+    *,
+    root: Path,
+    token_mount: str,
+):
+    runtime = await LocalVerifiedDelivery.prepare(
+        custody=executor.custody,
+        coordinator=executor.coordinator,
+        binding=binding,
+        registry=executor.starter.tests,
+        verifier=executor.verifier_actor,
+        runner=executor.runner_actor,
+        source=executor.draft_repository,
+    )
+    waiting = await runtime.wait_for_approval()
+    async with asyncio.timeout(APPROVAL_WINDOW.total_seconds() + 5):
+        while not await runtime.review_ready(waiting.event_id):
+            await asyncio.sleep(2)
+    await runtime.enter_delivering()
+    grant = await runtime.authorizer().authorize(runtime.request)
+    if grant.permit is None:
+        raise VerifiedDeliveryDenied("draft_permit_required")
+    token = await asyncio.to_thread(_read_mount, root, token_mount, 8192)
+    async with GitHubPRDelivery.installed(
+        runtime.pins, token=token.decode("ascii").rstrip("\r\n")
+    ) as remote:
+        service = PRDeliveryService(
+            executor.custody.sessions,
+            actor=binding.principal,
+            runtime_resolver=runtime,
+            remote=remote,
+            execution_fence=runtime,
+        )
+        result = await service.dispatch(runtime.pins, runtime.request, grant.permit)
+        if result.state is DeliveryState.UNCERTAIN:
+            result = await service.reconcile(runtime.pins.operation_id)
+        if result.state is not DeliveryState.OBSERVED:
+            raise VerifiedDeliveryDenied("draft_requires_reconciliation")
+    return await runtime.complete_observed()
+
+
 def compose_installed_worker(
     sessions, manifest, provider_manifest, oracle_bytes, *, root: Path, store
 ):
@@ -233,9 +305,19 @@ def compose_installed_worker(
             }
         )
         # Oracle files and credential mounts cannot alias one another.
-        if {manifest.provider_manifest_name, *(item.mount_name for item in manifest.oracles)} & {
-            item.mount_name for item in provider_manifest.secrets
-        }:
+        protected = {
+            manifest.provider_manifest_name,
+            *(item.mount_name for item in manifest.oracles),
+        }
+        draft_repository = draft_delivery = None
+        if manifest.github_draft is not None:
+            draft = manifest.github_draft
+            protected.add(draft.token_mount)
+            draft_repository = PublishedRepository(
+                manifest.tenant_id, manifest.asset_id, draft.repository, draft.repository_id
+            )
+            draft_delivery = partial(_deliver_draft, root=root, token_mount=draft.token_mount)
+        if protected & {item.mount_name for item in provider_manifest.secrets}:
             raise MissionInstallationError("installation_mount_alias")
         sandbox = DockerCLIExecutor.create(
             manifest.docker_executable,
@@ -322,6 +404,8 @@ def compose_installed_worker(
             ),
             outcome_observer=observer,
             tool_runner_actor=principal(manifest.tool_runner_id),
+            draft_repository=draft_repository,
+            draft_delivery=draft_delivery,
         )
         return InstalledMissionWorker(manifest, MissionDispatcher(executor), observer)
     except Exception:
@@ -334,6 +418,8 @@ def load_installed_worker(sessions, manifest_name: str, *, store):
         manifest = MissionWorkerManifest.model_validate_json(
             _read_mount(root, manifest_name, 65536)
         )
+        if manifest.github_draft is not None and manifest.github_draft.token_mount == manifest_name:
+            raise MissionInstallationError("installation_mount_alias")
         provider = ProviderMountManifest.model_validate_json(
             _read_mount(root, manifest.provider_manifest_name, 65536)
         )

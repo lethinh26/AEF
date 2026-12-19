@@ -19,6 +19,32 @@ from aeo_platform.authority_gateway import PostgresAuthorizationStore
 from aeo_platform.budgets import _request_digest
 
 
+async def test_published_repository_requires_exact_installed_identity():
+    binding = SimpleNamespace(tenant_id=uuid4(), asset_id=uuid4())
+    source = delivery.PublishedRepository(binding.tenant_id, binding.asset_id, "org/repo", 42)
+    metadata = {"provider": "github", "external_id": "org/repo", "github_repository_id": 42}
+    row = SimpleNamespace(canonical_ref="https://github.com/org/repo", metadata_json=metadata)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=row))
+    assert await delivery._repository(session, binding, source) == "org/repo"
+    for change in (
+        {"github_repository_id": 43},
+        {"github_repository_id": "42"},
+        {"local_pr_fixture": True},
+        {"external_id": "org/other"},
+    ):
+        row.metadata_json = metadata | change
+        with pytest.raises(delivery.VerifiedDeliveryDenied):
+            await delivery._repository(session, binding, source)
+    row.metadata_json = metadata
+    binding.tenant_id = uuid4()
+    with pytest.raises(delivery.VerifiedDeliveryDenied):
+        await delivery._repository(session, binding, source)
+    with pytest.raises(delivery.VerifiedDeliveryDenied):
+        await delivery.LocalVerifiedDelivery.publish_for_claimed_intent(
+            SimpleNamespace(remote=source)
+        )
+
+
 @pytest.mark.parametrize("shortest", ["mission", "warrant", "lease"])
 def test_delivery_hard_deadline_respects_each_limit(shortest):
     start = datetime(2026, 5, 4, tzinfo=UTC)

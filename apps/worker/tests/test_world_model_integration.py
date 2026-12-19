@@ -1,5 +1,6 @@
 import os
 from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -9,12 +10,37 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 DATABASE_URL = os.getenv("AEO_TEST_DATABASE_URL")
-pytestmark = pytest.mark.skipif(
+_REQUIRES_PG = pytest.mark.skipif(
     DATABASE_URL is None,
     reason="Set AEO_TEST_DATABASE_URL to run PostgreSQL integration tests",
 )
 
 
+@pytest.mark.parametrize(
+    "change",
+    [{"id": value} for value in (None, True, 0, -7, 2**63, "42", 42.0)]
+    + [{"full_name": name} for name in (None, "org/other", "Org/repo")],
+)
+async def test_invalid_observation_clears_previous_repository_identity(change):
+    asset = Asset(canonical_ref="https://github.com/org/repo", metadata_json={})
+    session = AsyncMock()
+    session.scalar.return_value = asset
+    payload = {"kind": "repository", "id": 42, "full_name": "org/repo"}
+    for snapshot in (payload, payload | change):
+        await materialize_repository_observation(
+            session,
+            tenant_id=uuid4(),
+            asset_id=uuid4(),
+            observation_id=uuid4(),
+            payload=snapshot,
+            observed_at=datetime.now(UTC),
+        )
+        if snapshot is payload:
+            assert asset.metadata_json["github_repository_id"] == 42
+    assert "github_repository_id" not in asset.metadata_json
+
+
+@_REQUIRES_PG
 @pytest.mark.asyncio
 async def test_repository_claims_keep_evidence_and_supersede_changed_values() -> None:
     engine = create_async_engine(DATABASE_URL)
@@ -28,6 +54,7 @@ async def test_repository_claims_keep_evidence_and_supersede_changed_values() ->
     second_seen = first_seen + timedelta(minutes=5)
     first_payload = {
         "kind": "repository",
+        "id": 4242,
         "full_name": "aeo-test/world-model",
         "default_branch": "main",
         "language": "Python",
@@ -36,7 +63,11 @@ async def test_repository_claims_keep_evidence_and_supersede_changed_values() ->
         "fork": False,
         "pushed_at": first_seen.isoformat(),
     }
-    second_payload = {**first_payload, "default_branch": "develop", "pushed_at": second_seen.isoformat()}
+    second_payload = {
+        **first_payload,
+        "default_branch": "develop",
+        "pushed_at": second_seen.isoformat(),
+    }
 
     try:
         async with session_factory() as session:
@@ -74,25 +105,31 @@ async def test_repository_claims_keep_evidence_and_supersede_changed_values() ->
                     )
                 )
                 await session.flush()
-                assert await materialize_repository_observation(
-                    session,
-                    tenant_id=tenant_id,
-                    asset_id=asset_id,
-                    observation_id=first_observation_id,
-                    payload=first_payload,
-                    observed_at=first_seen,
-                ) == 5
+                assert (
+                    await materialize_repository_observation(
+                        session,
+                        tenant_id=tenant_id,
+                        asset_id=asset_id,
+                        observation_id=first_observation_id,
+                        payload=first_payload,
+                        observed_at=first_seen,
+                    )
+                    == 5
+                )
 
         async with session_factory() as session:
             async with session.begin():
-                assert await materialize_repository_observation(
-                    session,
-                    tenant_id=tenant_id,
-                    asset_id=asset_id,
-                    observation_id=first_observation_id,
-                    payload=first_payload,
-                    observed_at=first_seen,
-                ) == 5
+                assert (
+                    await materialize_repository_observation(
+                        session,
+                        tenant_id=tenant_id,
+                        asset_id=asset_id,
+                        observation_id=first_observation_id,
+                        payload=first_payload,
+                        observed_at=first_seen,
+                    )
+                    == 5
+                )
                 session.add(
                     Observation(
                         id=second_observation_id,
@@ -130,24 +167,33 @@ async def test_repository_claims_keep_evidence_and_supersede_changed_values() ->
             assert {claim.status for claim in branch_claims} == {"active", "superseded"}
             active_claim = next(claim for claim in branch_claims if claim.status == "active")
             assert active_claim.object_value == "develop"
-            assert await session.scalar(
-                select(func.count(ClaimEvidence.id)).where(
-                    ClaimEvidence.tenant_id == tenant_id,
-                    ClaimEvidence.claim_id == active_claim.id,
+            assert (
+                await session.scalar(
+                    select(func.count(ClaimEvidence.id)).where(
+                        ClaimEvidence.tenant_id == tenant_id,
+                        ClaimEvidence.claim_id == active_claim.id,
+                    )
                 )
-            ) == 1
-            assert await session.scalar(
-                select(func.count(ClaimEvidence.id)).where(ClaimEvidence.tenant_id == tenant_id)
-            ) == 10
+                == 1
+            )
+            assert (
+                await session.scalar(
+                    select(func.count(ClaimEvidence.id)).where(ClaimEvidence.tenant_id == tenant_id)
+                )
+                == 10
+            )
             asset = await session.get(Asset, asset_id)
             assert asset is not None
             assert asset.name == "New-API"
+            assert asset.metadata_json["github_repository_id"] == 4242
             assert asset.metadata_json["default_branch"] == "develop"
             assert asset.metadata_json["language"] == "Python"
     finally:
         async with session_factory() as session:
             async with session.begin():
-                await session.execute(delete(ClaimEvidence).where(ClaimEvidence.tenant_id == tenant_id))
+                await session.execute(
+                    delete(ClaimEvidence).where(ClaimEvidence.tenant_id == tenant_id)
+                )
                 await session.execute(delete(Claim).where(Claim.tenant_id == tenant_id))
                 await session.execute(delete(Observation).where(Observation.tenant_id == tenant_id))
                 await session.execute(delete(Asset).where(Asset.tenant_id == tenant_id))
