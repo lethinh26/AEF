@@ -1,6 +1,7 @@
 """Durable trusted PR delivery PEP. No public API, model-facing write or retry."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Protocol
 from uuid import UUID
@@ -76,12 +77,14 @@ class PRDeliveryService:
         runtime_resolver: RuntimeFactsResolver,
         remote: PRRemote,
         execution_fence: ExecutionFence | None = None,
+        publish_branch: Callable[[], Awaitable[None]] | None = None,
     ):
         self._sessions = sessions
         self._actor = actor
         self._remote = remote
         self._resolver = runtime_resolver
         self._fence = execution_fence
+        self._publish_branch = publish_branch
 
     def _store(self, operation_id):
         return PostgresAuthorizationStore(
@@ -94,13 +97,22 @@ class PRDeliveryService:
 
     def _check_binding(self, pins, request, permit):
         target = request.target
+        if self._publish_branch is not None and (
+            self._fence is None or pins.target.branch != f"aeo/{pins.mission_id}"
+        ):
+            raise PRDeliveryDenied("publication_fence_required")
         if not (
             pins == self._remote.pins
             and pins.tenant_id == self._actor.tenant_id
             and request.principal == self._actor
             and pins.mission_id == request.mission_id
             and pins.plan_version == request.plan_version
-            and target.kind == ActionKind.CREATE_PR
+            and target.kind
+            == (
+                ActionKind.PUBLISH_DRAFT
+                if self._publish_branch is not None
+                else ActionKind.CREATE_PR
+            )
             and target.asset_id == pins.target.asset_id
             and target.base_commit == pins.target.base_commit
             and target.branch == pins.target.branch
@@ -385,8 +397,12 @@ class PRDeliveryService:
         if not await GatewayAuthorizer(store).claim_for_execution(request, permit):
             raise PRDeliveryDenied("delivery_claim_denied")
         try:
-            async with asyncio.timeout(10):
-                await self._remote.preflight()
+            if self._publish_branch is not None:
+                async with asyncio.timeout(20):
+                    await self._publish_branch()
+            else:
+                async with asyncio.timeout(10):
+                    await self._remote.preflight()
             if not await store.execution_current(permit):
                 raise PRDeliveryDenied("delivery_execution_fenced")
             remaining = await self._dispatch_boundary(pins, request, permit)

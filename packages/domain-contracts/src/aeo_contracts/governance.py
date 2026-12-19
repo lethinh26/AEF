@@ -31,6 +31,7 @@ class ActionKind(StrEnum):
     BRANCH_PATCH = "sandbox.apply_patch"
     RUN_TESTS = "sandbox.run_tests"
     CREATE_PR = "git.create_pr"
+    PUBLISH_DRAFT = "git.publish_branch_and_create_pr"
     MERGE_PROTECTED = "git.merge_protected"
     DEPLOY_STAGING = "deploy.staging"
     DEPLOY_PRODUCTION = "deploy.production"
@@ -39,6 +40,9 @@ class ActionKind(StrEnum):
     EXPORT_SECRETS = "export_secrets"
     HOST_SHELL = "host_shell_exec"
     EXTERNAL_NETWORK = "external_network_access"
+
+
+DRAFT_ACTIONS = frozenset({ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT})
 
 
 class Environment(StrEnum):

@@ -20,6 +20,7 @@ from aeo_contracts.budgets import (
 )
 from aeo_contracts.goals import GoalSpec
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionFacts,
     ActionKind,
     ActionPermit,
@@ -35,7 +36,7 @@ from aeo_contracts.governance import (
     WarrantStatus,
     contract_digest,
 )
-from aeo_contracts.missions import MissionState
+from aeo_contracts.missions import DeliveryKind, MissionState
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -216,9 +217,10 @@ class PostgresAuthorizationStore:
         mission, warrant = await active_mission_warrant(session, tenant, request.mission_id)
         if mission is None or warrant is None or warrant.principal != self._principal:
             return None
-        if request.target.kind is ActionKind.CREATE_PR:
+        if request.target.kind in DRAFT_ACTIONS:
             if (
-                mission.state
+                mission.spec.delivery is not DeliveryKind.PULL_REQUEST
+                or mission.state
                 not in {
                     MissionState.READY_TO_DELIVER,
                     MissionState.WAITING_APPROVAL,
@@ -295,7 +297,10 @@ class PostgresAuthorizationStore:
             rate_available=facts.rate_available,
             evidence_ready=facts.evidence_ready,
             required_approvals=asset.approval_count
-            if request.target.kind in asset.approval_actions
+            if (
+                request.target.kind in asset.approval_actions
+                or request.target.kind is ActionKind.PUBLISH_DRAFT
+            )
             else 0,
         )
         state = ActionState(snapshot=snapshot, facts=action_facts)
@@ -467,7 +472,7 @@ class PostgresAuthorizationStore:
                             or not GatewayAuthorizer._matches_request(request, permit)
                             or not now < permit.expires_at <= live.expires_at
                             or (
-                                request.target.kind is ActionKind.CREATE_PR
+                                request.target.kind in DRAFT_ACTIONS
                                 and resolved.mission_state is not MissionState.DELIVERING
                             )
                         ):
@@ -559,7 +564,7 @@ class PostgresAuthorizationStore:
                             or live.approval_ids != original.approval_ids
                             or now >= permit.expires_at
                             or (
-                                request.target.kind is ActionKind.CREATE_PR
+                                request.target.kind in DRAFT_ACTIONS
                                 and resolved.mission_state is not MissionState.DELIVERING
                             )
                         ):
@@ -647,8 +652,12 @@ class PostgresAuthorizationStore:
                         and mission.state
                         == (
                             MissionState.DELIVERING
-                            if permit.binding.action_kind is ActionKind.CREATE_PR
+                            if permit.binding.action_kind in DRAFT_ACTIONS
                             else MissionState.EXECUTING
+                        )
+                        and (
+                            permit.binding.action_kind not in DRAFT_ACTIONS
+                            or mission.spec.delivery is DeliveryKind.PULL_REQUEST
                         )
                         and hold is not None
                         and hold.status is ReservationStatus.STARTED

@@ -23,6 +23,7 @@ from aeo_contracts.budgets import (
 )
 from aeo_contracts.goals import MeasurementSample
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionKind,
     ActionRequest,
     ActionTarget,
@@ -192,9 +193,9 @@ class AuthorityHarness:
             args_digest=digest_tool_arguments({"path": "src/example.py", "action": kind.value}),
             base_commit=self.proposed.base_commit,
             branch=self.proposed.branch,
-            target_branch=self.proposed.base_branch if kind is ActionKind.CREATE_PR else None,
+            target_branch=self.proposed.base_branch if kind in DRAFT_ACTIONS else None,
             paths=("src/example.py",),
-            artifact_digest=ARTIFACT if kind is ActionKind.CREATE_PR else None,
+            artifact_digest=ARTIFACT if kind in DRAFT_ACTIONS else None,
         )
         return ActionRequest(
             principal=self.principal,
@@ -722,3 +723,98 @@ async def test_claim_rechecks_actual_runtime_and_budget_bound(authority):
     assert row.state == "issued" and hold.status is ReservationStatus.RESERVED
     authority.runtime.claim_quote = None
     assert await gateway.claim_for_execution(request, permit)
+
+
+async def test_publish_draft_requires_both_actions_acls_and_mandatory_approval(authority):
+    bad_scope = authority.proposed.scope.model_copy(update={"actions": (ActionKind.PUBLISH_DRAFT,)})
+    bad_policy = AuthorityPolicy(
+        organization_scope=bad_scope,
+        assets=(
+            AssetPolicy(
+                asset_id=authority.ledger.asset,
+                scope=bad_scope,
+                data_class=DataClass.INTERNAL,
+                protected_paths=("security/**",),
+            ),
+        ),
+    )
+    with pytest.raises(AuthorityError) as exc:
+        await authority.provision(bad_policy)
+    assert exc.value.code is AuthorityErrorCode.INVALID
+
+    all_five = (
+        ActionKind.READ_CODE,
+        ActionKind.BRANCH_PATCH,
+        ActionKind.RUN_TESTS,
+        ActionKind.CREATE_PR,
+        ActionKind.PUBLISH_DRAFT,
+    )
+    authority.ledger.spec = authority.ledger.spec.model_copy(
+        update={
+            "permissions": authority.ledger.spec.permissions.model_copy(
+                update={"requested_actions": all_five}
+            )
+        }
+    )
+    publish_scope = authority.proposed.scope.model_copy(update={"actions": all_five})
+    authority.proposed = authority.proposed.model_copy(update={"scope": publish_scope})
+    authority.policy = AuthorityPolicy(
+        organization_scope=publish_scope,
+        assets=(
+            AssetPolicy(
+                asset_id=authority.ledger.asset,
+                scope=publish_scope,
+                data_class=DataClass.INTERNAL,
+                protected_paths=("security/**",),
+                approval_actions=(ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT),
+                approval_count=2,
+            ),
+        ),
+    )
+    await authority.provision()
+    view = (await authority.ledger.create()).mission
+    view = (await authority.ledger.transition(view, S.ELIGIBILITY_CHECK)).mission
+    denied = await authority.run(
+        evaluate_mission_eligibility, actor=authority.owner, proposed_warrant=authority.proposed
+    )
+    assert denied.outcome is DecisionOutcome.DENY
+
+    async with authority.ledger.sessions() as session:
+        async with session.begin():
+            await session.execute(
+                text(
+                    "INSERT INTO identity.asset_acl (id,tenant_id,asset_id,principal_type,principal_id,permission) "
+                    "VALUES (:id,:tenant,:asset,:type,:principal,'publish_branch')"
+                ),
+                {
+                    "id": uuid4(),
+                    "tenant": authority.tenant,
+                    "asset": authority.ledger.asset,
+                    "type": authority.principal.type.value,
+                    "principal": authority.principal.id,
+                },
+            )
+    authority.ledger.gate = GovernanceGate(authority.proposed)
+    for state in (S.APPROVED, S.RESERVING, S.PLANNING, S.EXECUTING):
+        view = (await authority.ledger.transition(view, state)).mission
+    view = (await authority.ledger.checkpoint(view, sample_checkpoint(view))).mission
+    for state in (S.VERIFYING, S.READY_TO_DELIVER):
+        view = (await authority.ledger.transition(view, state)).mission
+
+    gateway, store = authority.gateway()
+    request = authority.request(ActionKind.PUBLISH_DRAFT)
+    pending = await gateway.authorize(request)
+    assert pending.decision.outcome is DecisionOutcome.REQUIRE_APPROVAL
+    listed = await authority.run(list_pending_approvals, actor=authority.reviewers[0])
+    assert len(listed) == 1 and listed[0].binding.action_kind is ActionKind.PUBLISH_DRAFT
+    await authority.approval(pending.decision, actor=authority.reviewers[0])
+    assert (await gateway.authorize(request)).decision.outcome is DecisionOutcome.REQUIRE_APPROVAL
+    await authority.approval(pending.decision, actor=authority.reviewers[1])
+    assert not (await gateway.authorize(request)).permit
+    view = (await authority.ledger.transition(view, S.WAITING_APPROVAL)).mission
+    view = (await authority.ledger.transition(view, S.DELIVERING)).mission
+    allowed = await gateway.authorize(request)
+    assert allowed.permit is not None
+    assert await gateway.claim_for_execution(request, allowed.permit)
+    assert await store.execution_current(allowed.permit)
+    assert not await gateway.claim_for_execution(request, allowed.permit)

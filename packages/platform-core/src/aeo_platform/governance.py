@@ -12,6 +12,7 @@ from typing import Protocol
 from uuid import UUID, uuid4
 
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionBinding,
     ActionKind,
     ActionPermit,
@@ -43,11 +44,11 @@ _BRANCH = {
     ActionKind.BRANCH_PATCH,
     ActionKind.RUN_TESTS,
     ActionKind.CREATE_PR,
+    ActionKind.PUBLISH_DRAFT,
 }
 _APPROVAL = {ActionKind.MERGE_PROTECTED, ActionKind.DEPLOY_STAGING}
 _SUPPORTED = _READ | _BRANCH | _APPROVAL
-_ARTIFACT_REQUIRED = {
-    ActionKind.CREATE_PR,
+_ARTIFACT_REQUIRED = DRAFT_ACTIONS | {
     ActionKind.MERGE_PROTECTED,
     ActionKind.DEPLOY_STAGING,
 }
@@ -254,6 +255,7 @@ def _common_denial(
         or not _narrower(scope, charter.organization_scope)
         or not _narrower(scope, charter.goal_scope)
         or not _narrower(scope, acl.scope)
+        or (ActionKind.PUBLISH_DRAFT in scope.actions and ActionKind.CREATE_PR not in scope.actions)
     ):
         return ReasonCode.SCOPE_EXCEEDED
     if not set(scope.actions) <= _SUPPORTED or set(scope.actions) & set(warrant.forbidden_actions):
@@ -270,7 +272,7 @@ def _common_denial(
     if set(scope.actions) & (_BRANCH | _APPROVAL):
         if not _valid_branch(warrant.branch) or not warrant.branch.startswith("aeo/"):
             return ReasonCode.TARGET_MISMATCH
-    if set(scope.actions) & {ActionKind.CREATE_PR, ActionKind.MERGE_PROTECTED}:
+    if set(scope.actions) & (DRAFT_ACTIONS | {ActionKind.MERGE_PROTECTED}):
         if warrant.base_branch is None or warrant.base_branch == warrant.branch:
             return ReasonCode.TARGET_MISMATCH
     if warrant.base_branch is not None and (
@@ -424,6 +426,11 @@ def evaluate_action(
         return deny(ReasonCode.ACTION_FORBIDDEN)
     if kind not in warrant.scope.actions or kind in warrant.forbidden_actions:
         return deny(ReasonCode.SCOPE_EXCEEDED)
+    if kind is ActionKind.PUBLISH_DRAFT and (
+        ActionKind.CREATE_PR not in warrant.scope.actions
+        or ActionKind.CREATE_PR in warrant.forbidden_actions
+    ):
+        return deny(ReasonCode.SCOPE_EXCEEDED)
     if (
         target.asset_id != snapshot.asset_acl.asset_id
         or target.base_commit != warrant.base_commit
@@ -436,7 +443,7 @@ def evaluate_action(
             return deny(ReasonCode.TARGET_MISMATCH)
     elif target.branch != warrant.branch:
         return deny(ReasonCode.TARGET_MISMATCH)
-    if kind in {ActionKind.CREATE_PR, ActionKind.MERGE_PROTECTED}:
+    if kind in (DRAFT_ACTIONS | {ActionKind.MERGE_PROTECTED}):
         if target.target_branch != warrant.base_branch:
             return deny(ReasonCode.TARGET_MISMATCH)
     elif target.target_branch is not None:
@@ -479,7 +486,8 @@ def evaluate_action(
         return deny(ReasonCode.SCOPE_EXCEEDED)
     binding = _binding(request, snapshot, warrant, risk)
     if (kind not in _READ and not snapshot.charter.source_fresh) or (
-        risk.rank >= RiskClass.R2.rank and not facts.evidence_ready
+        (risk.rank >= RiskClass.R2.rank or kind is ActionKind.PUBLISH_DRAFT)
+        and not facts.evidence_ready
     ):
         return _action_decision(
             request,
@@ -490,7 +498,10 @@ def evaluate_action(
             binding=binding,
         )
 
-    required = max(facts.required_approvals, int(risk.rank >= RiskClass.R2.rank))
+    required = max(
+        facts.required_approvals,
+        int(risk.rank >= RiskClass.R2.rank or kind is ActionKind.PUBLISH_DRAFT),
+    )
     # Independent approvers, current ACL, same exact binding, unused, unexpired.
     valid = {}
     if required:

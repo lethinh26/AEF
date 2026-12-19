@@ -156,6 +156,26 @@ class GitHubPRDelivery:
                 return result
         raise RemoteDeliveryError("remote_collection_bound_exceeded")
 
+    async def _require_ref_absent(self, branch: str) -> None:
+        items, links = await self._get_json("/git/matching-refs/heads/" + quote(branch, safe="/"))
+        if not isinstance(items, list) or links:
+            raise RemoteDeliveryError("invalid_remote_collection")
+        if items:
+            raise RemoteDeliveryError("remote_ref_already_exists")
+
+    async def preflight_publication(self) -> None:
+        if (
+            self.pins.target.branch != f"aeo/{self.pins.mission_id}"
+            or len(self.pins.head_commit) != 40
+            or len(self.pins.target.base_commit) != 40
+        ):
+            raise RemoteDeliveryError("remote_publication_scope_denied")
+        await self._require_repository()
+        await self._check_ref(self.pins.target.base_branch, self.pins.target.base_commit)
+        await self._require_ref_absent(self.pins.target.branch)
+        if await self._pulls():
+            raise RemoteDeliveryError("remote_branch_already_has_pr")
+
     async def preflight(self):
         await self._require_repository()
         await self._check_ref(self.pins.target.base_branch, self.pins.target.base_commit)

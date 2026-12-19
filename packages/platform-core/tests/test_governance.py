@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 from aeo_contracts.governance import (
+    DRAFT_ACTIONS,
     ActionFacts,
     ActionKind,
     ActionRequest,
@@ -30,7 +31,23 @@ from aeo_contracts.governance import (
     contract_digest,
     digest_tool_arguments,
 )
+from aeo_contracts.missions import (
+    DeliveryKind,
+    MissionPermissions,
+    MissionState,
+    PermissionMode,
+)
+from aeo_platform import runtime_tools
+from aeo_platform.authority import _allowed_acl
 from aeo_platform.governance import GatewayAuthorizer, evaluate_action, evaluate_eligibility
+from aeo_platform.mission_lifecycle import (
+    MissionError,
+    MissionErrorCode,
+    _validate_warrant,
+    apply_transition,
+)
+from mission_test_fixtures import NOW as MISSION_NOW
+from mission_test_fixtures import facts_for, sample_view, sample_warrant
 from pydantic import ValidationError
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
@@ -51,6 +68,7 @@ def fixture(kind=ActionKind.BRANCH_PATCH):
             ActionKind.BRANCH_PATCH,
             ActionKind.RUN_TESTS,
             ActionKind.CREATE_PR,
+            ActionKind.PUBLISH_DRAFT,
             ActionKind.MERGE_PROTECTED,
             ActionKind.DEPLOY_STAGING,
         ),
@@ -62,9 +80,14 @@ def fixture(kind=ActionKind.BRANCH_PATCH):
     )
     staged = kind in {ActionKind.MERGE_PROTECTED, ActionKind.DEPLOY_STAGING}
     environment = Environment.STAGING if staged else Environment.SANDBOX
+    actions = (
+        (ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT)
+        if kind is ActionKind.PUBLISH_DRAFT
+        else (kind,)
+    )
     scope = parent_scope.model_copy(
         update={
-            "actions": (kind,),
+            "actions": actions,
             "environments": (environment,),
             "max_risk": RiskClass.R3 if staged else RiskClass.R1,
             "max_autonomy": AutonomyLevel.A3 if staged else AutonomyLevel.A2,
@@ -134,13 +157,12 @@ def fixture(kind=ActionKind.BRANCH_PATCH):
             base_commit=BASE_COMMIT,
             branch=warrant.branch,
             target_branch=(
-                "main" if kind in {ActionKind.CREATE_PR, ActionKind.MERGE_PROTECTED} else None
+                "main" if kind in (DRAFT_ACTIONS | {ActionKind.MERGE_PROTECTED}) else None
             ),
             paths=("src/app.py",),
             artifact_digest=(
                 ARTIFACT_DIGEST
-                if kind
-                in {ActionKind.CREATE_PR, ActionKind.MERGE_PROTECTED, ActionKind.DEPLOY_STAGING}
+                if kind in (DRAFT_ACTIONS | {ActionKind.MERGE_PROTECTED, ActionKind.DEPLOY_STAGING})
                 else None
             ),
         ),
@@ -714,3 +736,153 @@ async def test_malformed_authority_response_fails_closed():
     authorization = await GatewayAuthorizer(store, clock=lambda: NOW).authorize(request)
     assert authorization.permit is None
     assert authorization.decision.reason_code is ReasonCode.AUTHORITY_UNAVAILABLE
+
+
+def test_publish_draft_contract_acl_spec_and_warrant_invariants():
+    assert ActionKind.PUBLISH_DRAFT == "git.publish_branch_and_create_pr"
+    assert DRAFT_ACTIONS == frozenset({ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT})
+    assert ActionKind.PUBLISH_DRAFT not in runtime_tools._SUPPORTED
+
+    all_five = (
+        ActionKind.READ_CODE,
+        ActionKind.BRANCH_PATCH,
+        ActionKind.RUN_TESTS,
+        ActionKind.CREATE_PR,
+        ActionKind.PUBLISH_DRAFT,
+    )
+    perms = MissionPermissions(mode=PermissionMode.BRANCH_ONLY, requested_actions=all_five)
+    assert perms.requested_actions == all_five
+    with pytest.raises(ValidationError):
+        MissionPermissions(
+            mode=PermissionMode.BRANCH_ONLY,
+            requested_actions=(ActionKind.READ_CODE, ActionKind.PUBLISH_DRAFT),
+        )
+    with pytest.raises(ValidationError):
+        MissionPermissions(
+            mode=PermissionMode.READ_ONLY,
+            requested_actions=(ActionKind.READ_CODE, ActionKind.PUBLISH_DRAFT),
+        )
+
+    ready = sample_view(MissionState.READY_TO_DELIVER)
+    spec = ready.spec.model_copy(update={"permissions": perms})
+    spec = type(spec).model_validate(spec.model_dump(mode="python"))
+    with pytest.raises(ValidationError):
+        type(spec).model_validate(
+            {**spec.model_dump(mode="python"), "delivery": DeliveryKind.REPORT}
+        )
+
+    warrant = sample_warrant(spec, now=MISSION_NOW)
+    _validate_warrant(spec, 1, warrant, MISSION_NOW)
+    without_create = warrant.model_copy(
+        update={"scope": warrant.scope.model_copy(update={"actions": (ActionKind.PUBLISH_DRAFT,)})}
+    )
+    with pytest.raises(MissionError) as exc:
+        _validate_warrant(spec, 1, without_create, MISSION_NOW)
+    assert exc.value.code is MissionErrorCode.WARRANT_INVALID
+    report_spec = spec.model_copy(update={"delivery": DeliveryKind.REPORT})
+    with pytest.raises(MissionError) as exc:
+        _validate_warrant(report_spec, 1, warrant, MISSION_NOW)
+    assert exc.value.code is MissionErrorCode.WARRANT_INVALID
+
+    ready = ready.model_copy(update={"spec": spec, "warrant": warrant})
+    facts = facts_for(ready, MissionState.DELIVERING)
+    with pytest.raises(MissionError) as exc:
+        apply_transition(ready, MissionState.DELIVERING, facts, MISSION_NOW)
+    assert exc.value.code is MissionErrorCode.GATE_DENIED
+
+    run = warrant.principal
+    assert not _allowed_acl(
+        {(run.type.value, run.id): {"create_pr"}}, run, (ActionKind.PUBLISH_DRAFT,)
+    )
+    assert not _allowed_acl(
+        {(run.type.value, run.id): {"publish_branch"}}, run, (ActionKind.PUBLISH_DRAFT,)
+    )
+    assert _allowed_acl(
+        {(run.type.value, run.id): {"publish_branch", "create_pr"}},
+        run,
+        (ActionKind.CREATE_PR, ActionKind.PUBLISH_DRAFT),
+    )
+
+
+async def test_publish_draft_scope_target_evidence_and_mandatory_approval():
+    request, state, owner, reviewer = fixture(ActionKind.PUBLISH_DRAFT)
+
+    only_publish = state.snapshot.warrant.model_copy(
+        update={
+            "scope": state.snapshot.warrant.scope.model_copy(
+                update={"actions": (ActionKind.PUBLISH_DRAFT,)}
+            )
+        }
+    )
+    assert result(request, changed_snapshot(state, warrant=only_publish)).reason_code is (
+        ReasonCode.SCOPE_EXCEEDED
+    )
+    no_publish_in_org = state.snapshot.charter.organization_scope.model_copy(
+        update={"actions": (ActionKind.READ_CODE, ActionKind.CREATE_PR)}
+    )
+    narrowed_charter = state.snapshot.charter.model_copy(
+        update={"organization_scope": no_publish_in_org}
+    )
+    assert result(request, changed_snapshot(state, charter=narrowed_charter)).reason_code is (
+        ReasonCode.SCOPE_EXCEEDED
+    )
+    proposed = only_publish.model_copy(update={"status": WarrantStatus.PROPOSED})
+    elig_snap = state.snapshot.model_copy(
+        update={"authenticated_principal": owner, "warrant": None}
+    )
+    assert (
+        evaluate_eligibility(
+            EligibilityRequest(principal=owner, proposed_warrant=proposed), elig_snap, now=NOW
+        ).reason_code
+        is ReasonCode.SCOPE_EXCEEDED
+    )
+
+    bad_branch, bad_state = changed_request(request, state, target_branch=None)
+    assert result(bad_branch, bad_state).reason_code is ReasonCode.TARGET_MISMATCH
+    no_art, no_art_state = changed_request(request, state, artifact_digest=None)
+    assert result(no_art, no_art_state).reason_code is ReasonCode.TARGET_MISMATCH
+    no_paths, no_paths_state = changed_request(request, state, paths=())
+    assert result(no_paths, no_paths_state).reason_code is ReasonCode.UNSAFE_PATH
+    no_ev = state.model_copy(
+        update={"facts": state.facts.model_copy(update={"evidence_ready": False})}
+    )
+    assert result(request, no_ev).outcome is DecisionOutcome.REQUIRE_EVIDENCE
+
+    pending = result(request, state)
+    assert pending.outcome is DecisionOutcome.REQUIRE_APPROVAL
+    assert pending.reason_code is ReasonCode.APPROVAL_REQUIRED
+    assert pending.binding.action_kind is ActionKind.PUBLISH_DRAFT
+    assert pending.binding.risk is RiskClass.R1
+
+    create_req, create_state, *_ = fixture(ActionKind.CREATE_PR)
+    create_state = create_state.model_copy(
+        update={"facts": create_state.facts.model_copy(update={"required_approvals": 1})}
+    )
+    wrong_approval = approval_for(create_req, create_state, owner)
+    assert (
+        result(request, state.model_copy(update={"approvals": (wrong_approval,)})).outcome
+        is DecisionOutcome.REQUIRE_APPROVAL
+    )
+
+    approval1 = approval_for(request, state, owner)
+    store = FakeAtomicStore(state.model_copy(update={"approvals": (approval1,)}))
+    gateway = GatewayAuthorizer(store, clock=lambda: NOW)
+    first = await gateway.authorize(request)
+    assert first.permit is not None
+    assert first.decision.approval_ids == (approval1.id,)
+    assert await gateway.claim_for_execution(request, first.permit)
+    second = await gateway.authorize(request)
+    assert second.permit is None
+    assert second.decision.outcome is DecisionOutcome.REQUIRE_APPROVAL
+
+    dual_state = state.model_copy(
+        update={
+            "facts": state.facts.model_copy(update={"required_approvals": 2}),
+            "approvals": (approval1,),
+        }
+    )
+    assert result(request, dual_state).outcome is DecisionOutcome.REQUIRE_APPROVAL
+    approval2 = approval_for(request, dual_state, reviewer)
+    allowed = result(request, dual_state.model_copy(update={"approvals": (approval1, approval2)}))
+    assert allowed.outcome is DecisionOutcome.ALLOW
+    assert allowed.approval_ids == (approval1.id, approval2.id)

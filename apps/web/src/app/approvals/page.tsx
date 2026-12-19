@@ -10,6 +10,7 @@ import "../control/control.css";
 type Approval = { decision_id: string; operation_id: string; binding_digest: string; expires_at: string; approvals: { id: string }[]; binding: { action_kind: string; asset_id: string; mission_id: string; goal_id: string; principal_id: string; artifact_digest?: string; request_digest: string; risk: string; policy_version: number; plan_version: number; warrant_version: number; authority_epoch: number; environment: string } };
 type Counts = { total: number; passed: number; failed: number };
 type ArtifactReview = {
+  repository?: string; repository_id?: string;
   decision_id: string; binding_digest: string; artifact_digest: string; baseline_digest: string;
   checkpoint_digest: string; verification_digest: string; review_digest: string;
   base_commit: string; base_branch: string; branch: string; candidate_head: string;
@@ -17,13 +18,15 @@ type ArtifactReview = {
   results: { criterion_id: string; baseline: Counts; candidate: Counts }[];
 };
 type Mutation = ReturnType<typeof useControlMutation>;
+const publishDraft = "git.publish_branch_and_create_pr";
+const needsReview = (item: Approval) => ["git.create_pr", publishDraft].includes(item.binding.action_kind);
 
 function ConfirmApproval({ item, mutation, material }: { item: Approval; mutation: Mutation; material?: ArtifactReview }) {
   const [digest, setDigest] = useState("");
   const disabled = mutation.busy || mutation.uncertain;
   return <>
     <label className="goal-field">Confirm the reviewed binding digest<input value={digest} onChange={e => setDigest(e.target.value)} disabled={disabled} placeholder="sha256:…" spellCheck={false} /></label>
-    <button className="primary-action" disabled={disabled || digest !== item.binding_digest || (item.binding.action_kind === "git.create_pr" && !material)} onClick={() => {
+    <button className="primary-action" disabled={disabled || digest !== item.binding_digest || (needsReview(item) && !material)} onClick={() => {
       void mutation.run({ path: `approvals/${item.decision_id}/decide`, method: "POST", body: { binding_digest: item.binding_digest, approve: true, ...(material ? { review_digest: material.review_digest } : {}) } }).then(ok => { if (ok) setDigest(""); });
     }}>Approve reviewed binding</button>
   </>;
@@ -33,12 +36,14 @@ function VerifiedReview({ item, revision, mutation }: { item: Approval; revision
   const result = useControlData<ArtifactReview>(`approvals/${item.decision_id}/review`, revision);
   const material = result?.data;
   if (!material) return <LoadNotice result={result} />;
-  if (material.decision_id !== item.decision_id || material.binding_digest !== item.binding_digest || material.artifact_digest !== item.binding.artifact_digest) {
+  const publishes = item.binding.action_kind === publishDraft;
+  if (material.decision_id !== item.decision_id || material.binding_digest !== item.binding_digest || material.artifact_digest !== item.binding.artifact_digest || (publishes && (!material.repository || !material.repository_id))) {
     return <p role="alert" className="goal-error">Review no longer matches this binding. Refresh the queue.</p>;
   }
   return <>
     <h3>Verified candidate review</h3>
-    <p className="goal-muted">Exact stored snapshot comparison and independent test evidence. This is not a new test run or permission to publish remotely. The request digest remains the exact action binding.</p>
+    {publishes ? <p className="goal-warning">Approval creates <code>{material.branch}</code> at the candidate commit in <strong>{material.repository}</strong> (GitHub ID {material.repository_id}), then opens a draft PR against <code>{material.base_branch}</code>. The push can trigger workflows. An existing branch will not be overwritten. If the PR fails, the branch may remain.</p>
+      : <p className="goal-muted">Review the stored diff and independent test results. This approval does not authorize a branch push.</p>}
     <dl className="goal-facts">
       {Object.entries({ base_branch: material.base_branch, branch: material.branch, base_commit: material.base_commit, candidate_head: material.candidate_head, verification_digest: material.verification_digest, checkpoint_digest: material.checkpoint_digest }).map(([key, value]) => <div key={key} className="goal-fact"><dt>{key.replaceAll("_", " ")}</dt><dd><code>{value}</code></dd></div>)}
     </dl>
@@ -67,7 +72,7 @@ export default function ApprovalsPage() {
       <dl className="goal-facts">{Object.entries(item.binding).map(([key, value]) => <div key={key} className="goal-fact"><dt>{key.replaceAll("_", " ")}</dt><dd><code>{String(value ?? "Not available")}</code></dd></div>)}</dl>
       <p>Expires: {formatTime(item.expires_at)}</p><p>Binding digest: <code className="control-digest">{item.binding_digest}</code></p>
       <p className="goal-warning">Only approve after independently inspecting the exact action and its evidence. A digest alone does not describe the proposed change. If the review material is unavailable, reject or defer.</p>
-      {item.binding.action_kind === "git.create_pr" ? <>
+      {needsReview(item) ? <>
         <button className="secondary-action" disabled={disabled} onClick={() => setSelected(selected === item.decision_id ? "" : item.decision_id)}>{selected === item.decision_id ? "Close review" : "Load verified review"}</button>
         {selected === item.decision_id && <VerifiedReview key={`${item.binding_digest}:${revision}`} item={item} revision={revision} mutation={mutation} />}
       </> : <ConfirmApproval key={`${item.binding_digest}:${revision}`} item={item} mutation={mutation} />}

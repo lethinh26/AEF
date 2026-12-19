@@ -166,15 +166,23 @@ class PermissionMode(StrEnum):
 
 class MissionPermissions(FrozenContract):
     mode: PermissionMode
-    requested_actions: tuple[ActionKind, ...] = Field(min_length=1, max_length=4)
+    requested_actions: tuple[ActionKind, ...] = Field(min_length=1, max_length=5)
 
     @model_validator(mode="after")
     def narrow_requested_actions(self):
         allowed = {ActionKind.READ_CODE}
         if self.mode is PermissionMode.BRANCH_ONLY:
-            allowed |= {ActionKind.BRANCH_PATCH, ActionKind.RUN_TESTS, ActionKind.CREATE_PR}
-        if not set(self.requested_actions) <= allowed or len(set(self.requested_actions)) != len(
-            self.requested_actions
+            allowed |= {
+                ActionKind.BRANCH_PATCH,
+                ActionKind.RUN_TESTS,
+                ActionKind.CREATE_PR,
+                ActionKind.PUBLISH_DRAFT,
+            }
+        actions = set(self.requested_actions)
+        if (
+            not actions <= allowed
+            or len(actions) != len(self.requested_actions)
+            or (ActionKind.PUBLISH_DRAFT in actions and ActionKind.CREATE_PR not in actions)
         ):
             raise ValueError("actions outside requested permission mode")
         return self
@@ -231,6 +239,10 @@ class MissionSpec(FrozenContract):
             raise ValueError("read-only mission cannot request a writable branch")
         if self.delivery is DeliveryKind.PULL_REQUEST and ActionKind.CREATE_PR not in actions:
             raise ValueError("PR delivery requires an explicit requested PR action")
+        if ActionKind.PUBLISH_DRAFT in actions and (
+            self.delivery is not DeliveryKind.PULL_REQUEST or ActionKind.CREATE_PR not in actions
+        ):
+            raise ValueError("branch publication requires pull_request delivery and create_pr")
         return self
 
 

@@ -175,6 +175,8 @@ class LocalMissionExecutor:
             and len(mission.spec.target.base_commit) == 40
             and mission.warrant is not None
             and ActionKind.CREATE_PR in mission.warrant.scope.actions
+            and self.draft_repository is not None
+            and self.draft_repository.eligible(mission, asset)
         ):
             raise LocalExecutionDenied("draft_not_eligible")
         try:

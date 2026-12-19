@@ -1,8 +1,9 @@
 """Focused denial tests independent of the opt-in real delivery fixture."""
 
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -12,11 +13,96 @@ from aeo_contracts.budgets import (
     ReservationStatus,
     utc_month_start,
 )
+from aeo_contracts.governance import ActionKind
 from aeo_contracts.missions import MissionState
-from aeo_contracts.pr_delivery import DeliveryState
+from aeo_contracts.pr_delivery import DeliveryState, PRDeliveryPins
 from aeo_platform import local_verified_delivery as delivery
 from aeo_platform.authority_gateway import PostgresAuthorizationStore
 from aeo_platform.budgets import _request_digest
+from runtime_test_fixtures import configuration
+
+
+@pytest.mark.parametrize("failure", [None, "existing", "lost", "moved", "revoked"])
+async def test_publication_is_one_shot_and_requires_remote_readback(monkeypatch, failure):
+    binding, _, mission = configuration()
+    installed = delivery.PublishedRepository(
+        binding.tenant_id, binding.asset_id, "org/repo", 42, True
+    )
+    pins = PRDeliveryPins(
+        operation_id=uuid4(),
+        tenant_id=binding.tenant_id,
+        mission_id=binding.mission_id,
+        plan_version=binding.plan_version,
+        target=mission.spec.target,
+        artifact_digest="sha256:" + "a" * 64,
+        repository=installed.repository,
+        repository_id=installed.repository_id,
+        head_commit="d" * 40,
+    )
+    request = delivery.draft_request(
+        binding, binding.principal, pins, ("main.sh",), ActionKind.PUBLISH_DRAFT
+    )
+    head = SimpleNamespace(
+        oid=pins.head_commit, base=pins.target.base_commit, provenance_digest=pins.artifact_digest
+    )
+    records = {}
+
+    @asynccontextmanager
+    async def transaction():
+        changes = {}
+        yield SimpleNamespace(
+            get=AsyncMock(side_effect=lambda model, key: records.get(key)),
+            add=lambda row: changes.update({row.id: row}),
+        )
+        records.update(changes)
+
+    runtime = delivery.LocalVerifiedDelivery(
+        SimpleNamespace(sessions=SimpleNamespace(begin=transaction)),
+        None,
+        binding,
+        None,
+        None,
+        None,
+        SimpleNamespace(head=head),
+        installed,
+        pins,
+        request,
+    )
+    permit = SimpleNamespace(id=uuid4(), budget_reservation_id=uuid4())
+    now = datetime.now(UTC)
+    denied = delivery.VerifiedDeliveryDenied("fenced")
+    grant = (permit, now + timedelta(seconds=10))
+    claim = AsyncMock(return_value=grant)
+    if failure == "revoked":
+        claim.side_effect = [grant, denied, grant]
+    monkeypatch.setattr(delivery.LocalVerifiedDelivery, "_claimed", claim)
+    monkeypatch.setattr(delivery.LocalVerifiedDelivery, "_fresh", AsyncMock())
+    monkeypatch.setattr(delivery, "database_clock", AsyncMock(return_value=now))
+    remote = MagicMock(pins=pins, preflight_publication=AsyncMock(), preflight=AsyncMock())
+    if failure == "existing":
+        remote.preflight_publication.side_effect = denied
+    if failure == "moved":
+        remote.preflight.side_effect = denied
+
+    async def write():
+        assert records[runtime._intent_id].action == "delivery.github_branch.started"
+        if failure == "lost":
+            raise TimeoutError
+
+    push = AsyncMock(side_effect=write)
+    if failure:
+        with pytest.raises((delivery.VerifiedDeliveryDenied, TimeoutError)):
+            await runtime.publish_github_branch(remote, push)
+        assert runtime._observed_id not in records
+    else:
+        await runtime.publish_github_branch(remote, push)
+        remote.preflight.assert_awaited_once()
+        observed = records[runtime._observed_id]
+        assert observed.action == "delivery.github_branch.observed"
+        assert runtime._matches_audit(observed, permit, observed=True)
+    with pytest.raises(delivery.VerifiedDeliveryDenied):
+        await runtime.publish_github_branch(remote, push)
+    assert push.await_count == (0 if failure in {"existing", "revoked"} else 1)
 
 
 async def test_published_repository_requires_exact_installed_identity():

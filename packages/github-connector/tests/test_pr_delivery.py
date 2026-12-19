@@ -142,3 +142,103 @@ async def test_installed_factory_and_token_validation() -> None:
             GitHubPRDelivery.installed(PINS, token=bad)
     with pytest.raises(TypeError):
         GitHubPRDelivery.installed(PINS, token=SECRET, transport=None)
+
+
+def _pub_pins(**overrides) -> PRDeliveryPins:
+    target = PINS.target.model_copy(
+        update={
+            "branch": overrides.pop("branch", f"aeo/{UID}"),
+            "base_commit": overrides.pop("base_commit", BASE),
+        }
+    )
+    return PINS.model_copy(update={"target": target, **overrides})
+
+
+def _pub_transport(*, repo=REPO, base=BASE, matching=None, pulls=()):
+    calls: list[tuple[str, str]] = []
+    branch = f"aeo/{UID}"
+    match_path = f"{PATH}/git/matching-refs/heads/{branch}"
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        assert req.method == "GET"
+        calls.append((req.method, req.url.path))
+        if req.url.path == PATH:
+            return httpx.Response(200, json=repo)
+        if req.url.path == f"{REFS}/main":
+            return httpx.Response(
+                200, json={"ref": "refs/heads/main", "object": {"type": "commit", "sha": base}}
+            )
+        if req.url.path == match_path:
+            return matching if matching is not None else httpx.Response(200, json=[])
+        if req.url.path == f"{PATH}/pulls":
+            assert req.url.params["state"] == "all"
+            assert req.url.params["head"] == f"fixture:{branch}"
+            return httpx.Response(200, json=list(pulls))
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handle), calls
+
+
+async def test_preflight_publication_success() -> None:
+    transport, calls = _pub_transport()
+    async with GitHubPRDelivery(_pub_pins(), transport=transport) as client:
+        assert await client.preflight_publication() is None
+    assert calls == [
+        ("GET", PATH),
+        ("GET", f"{REFS}/main"),
+        ("GET", f"{PATH}/git/matching-refs/heads/aeo/{UID}"),
+        ("GET", f"{PATH}/pulls"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"branch": "aeo/r1"},
+        {"branch": f"aeo/{UID}/extra"},
+        {"head_commit": "b" * 64},
+        {"base_commit": "a" * 64},
+    ],
+)
+async def test_preflight_publication_rejects_invalid_pins(overrides) -> None:
+    transport, calls = _pub_transport()
+    async with GitHubPRDelivery(_pub_pins(**overrides), transport=transport) as client:
+        with pytest.raises(RemoteDeliveryError, match="remote_publication_scope_denied"):
+            await client.preflight_publication()
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"repo": {"id": 9999, "full_name": "fixture/repo"}}, "remote_repository_mismatch"),
+        ({"repo": {"id": 4242, "full_name": "other/repo"}}, "remote_repository_mismatch"),
+        ({"base": MOVED}, "remote_ref_mismatch"),
+        (
+            {"matching": httpx.Response(200, json=[{"ref": f"refs/heads/aeo/{UID}"}])},
+            "remote_ref_already_exists",
+        ),
+        (
+            {"matching": httpx.Response(404, json={"message": "Not Found"})},
+            "remote_read_unavailable",
+        ),
+        ({"matching": httpx.Response(500)}, "remote_read_unavailable"),
+        (
+            {
+                "matching": httpx.Response(
+                    200,
+                    json=[],
+                    headers={"Link": '<https://api.github.com/next?page=2>; rel="next"'},
+                )
+            },
+            "invalid_remote_collection",
+        ),
+        ({"matching": httpx.Response(200, json={})}, "invalid_remote_collection"),
+        ({"pulls": [_pr(state="closed")]}, "remote_branch_already_has_pr"),
+    ],
+)
+async def test_preflight_publication_fails_closed(kwargs, match: str) -> None:
+    transport, _ = _pub_transport(**kwargs)
+    async with GitHubPRDelivery(_pub_pins(), transport=transport) as client:
+        with pytest.raises(RemoteDeliveryError, match=match):
+            await client.preflight_publication()

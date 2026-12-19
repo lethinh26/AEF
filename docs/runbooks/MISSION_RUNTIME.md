@@ -92,7 +92,8 @@ leaves the resource occupied until trusted delivery/reconciliation.
 
 ## Optional GitHub draft PR
 
-Only enable this on a dedicated worker with an independent branch publisher.
+Only enable this on a dedicated worker. By default, a separate publisher
+creates the branch. The optional worker publisher is described below.
 Add this field to the protected installation manifest (example values only):
 
 ```json
@@ -115,7 +116,7 @@ Add this field to the protected installation manifest (example values only):
 2. Mount a separate read-only token file under `/run/secrets`. Limit it to
    this repository, metadata/contents read and pull requests write. Never use
    observer, provider or Git credentials. The worker reads it only after a
-   permit is issued. No user-selected URL, transport, branch push, merge or deploy.
+   permit is issued. This token must not grant branch push, merge or deploy.
 3. Use a pull-request mission without outcome measurement, a SHA-1 base and
    `aeo/<mission UUID>` as its dedicated branch. Require human approval for
    `CREATE_PR` in asset policy and allow it in the warrant. Set scheduler
@@ -124,13 +125,13 @@ Add this field to the protected installation manifest (example values only):
    mission, lease hard or warrant deadline. Heartbeats
    renew the lease, not the mission or warrant deadline.
 4. At WAITING_APPROVAL, inspect `GET /v1/approvals/{decision_id}/review`.
-   Before approving, have a separately authorized publisher create and protect
+   In the default draft mode, have a separately authorized publisher create and protect
    that branch at the exact `candidate_head`. It must use the sealed baseline
    and candidate with `aeo_platform.local_git_delivery.derive_head`, tenant,
    mission, plan version and verification digest. `CanonicalHead.objects`
    contains the canonical Git objects. Recommitting a patch normally produces
-   a different ID. Use the offline handoff below. This worker neither
-   implements nor authorizes publication.
+   a different ID. Use the offline handoff below. Do not pre-create the
+   branch when using the optional worker publisher.
 5. Each reviewer checks paths, diff, base, head and test results and submits
    their own binding and review digests via the approval API. The worker waits
    up to five minutes, subject to earlier deadlines. Missing quorum, rejection
@@ -144,7 +145,40 @@ response triggers read-only reconciliation, never another POST. For unresolved
 intents follow `packages/platform-core/PR_DELIVERY_INTEGRATION.md`. Do not
 release capacity without independent shutdown evidence. To disable, stop new
 allocations, reconcile in-flight work, remove `github_draft` and its credential,
-then restart. This does not undo an existing PR.
+then restart. This does not undo an existing PR or branch.
+
+### Optional worker publisher (off by default)
+
+Use this **instead of** the offline handoff, not in addition to it.
+
+1. Restrict the GitHub publisher identity to the pinned repository with
+   contents write. Enforce branch protections that prevent writes to other
+   branches, updates/deletion of mission refs and bypasses. Review workflows
+   and secret exposure: a push can trigger Actions before the PR exists.
+2. Mount a distinct token file and add `"publisher_token_mount": "project-push-token"`
+   inside `github_draft`. Keep the PR, observer, provider and publisher
+   credentials separate. Do not pass tokens in URLs, model inputs or Git config files.
+3. Grant the execution principal both `publish_branch` and `create_pr` on
+   this asset. Include **both** `git.publish_branch_and_create_pr` and
+   `git.create_pr` in organization and asset scopes, asset `approval_actions`,
+   branch-only mission `permissions.requested_actions` and warrant. A legacy
+   PR approval or sandbox `branch_write` is not enough. Use a dedicated
+   installation: missing grants block admission rather than falling back.
+4. At WAITING_APPROVAL verify repository name and numeric ID, base, candidate
+   commit, diff, tests and branch. Approval covers one create-only push and
+   one draft PR, never a merge. The worker stages the sealed Git objects in
+   a disposable bare repo, not in the operating mirror or a user's checkout.
+
+The worker reads the push credential only after claiming the permit. It checks
+repository identity, base, branch absence and PR history, then records
+`delivery.github_branch.started` before push. Git requires an absent destination ref.
+Only a new-ref result plus GitHub readback permits a draft. Creation and PR
+submission are not atomic. If the response is lost, the base moves, or the
+PR fails, retain the hold. Inspect the remote refs and PRs read-only and
+compare `delivery.github_branch.observed` and the PR audit to the reviewed
+pins. Never retry a push, delete a branch or infer no effect from a timeout.
+To roll back, pause allocations, reconcile outstanding operations, revoke
+the publisher grant and token, remove `publisher_token_mount`, and restart.
 
 ### Offline handoff to an authorized publisher
 
@@ -183,7 +217,7 @@ for expected, raw in head.objects:
 
 Use a separate authorized, create-only publication process. If the branch
 already exists at a different SHA or the base has moved, do not approve or
-force-update. Never mount publisher credentials in the worker. A rejected,
+force-update. Never mount offline publisher credentials in the worker. A rejected,
 expired or blocked delivery can leave the single slot occupied: escalate for
 independent stop and ledger reconciliation, not a second dispatch. Automatic
 failure settlement and release are not provided by this worker.
