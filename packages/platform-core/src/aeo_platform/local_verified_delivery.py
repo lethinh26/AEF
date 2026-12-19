@@ -58,8 +58,14 @@ from aeo_contracts.verification import (
 )
 from sqlalchemy import select
 
-from aeo_platform.authority import database_clock, effective_epoch, lock_authority, persist_decision
-from aeo_platform.authority_gateway import PostgresAuthorizationStore
+from aeo_platform.authority import (
+    database_clock,
+    decision_record,
+    effective_epoch,
+    lock_authority,
+    persist_decision,
+)
+from aeo_platform.authority_gateway import APPROVAL_WINDOW, PostgresAuthorizationStore
 from aeo_platform.authority_models import AuthorityApproval, AuthorityDecision, AuthorityPermit
 from aeo_platform.budget_models import BudgetReservation
 from aeo_platform.budgets import (
@@ -95,6 +101,14 @@ _STATES = {MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL, Mission
 # Two logical operations: isolated local ref materialization and the PR action.
 # The existing gateway atomically reserves these units before dispatch.
 _QUOTE = BudgetUnits(cost_microusd=0, requests=2, steps=2, seconds=30)
+
+
+def _hard_deadline(mission, lease):
+    return min(
+        lease.hard_deadline,
+        mission.warrant.expires_at,
+        mission.started_at + timedelta(seconds=mission.spec.resources.max_elapsed_seconds),
+    )
 
 
 class VerifiedDeliveryDenied(ValueError):
@@ -641,7 +655,7 @@ class LocalVerifiedDelivery:
         )
 
     async def wait_for_approval(self):
-        """Advance only for the exact persisted, still-required approval."""
+        """Record the exact review request and WAITING_APPROVAL in one transaction."""
         return await self._advance(MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL)
 
     async def enter_delivering(self):
@@ -766,12 +780,7 @@ class LocalVerifiedDelivery:
             ) is not None or not await self.remote.absent(self.pins, self.material.head):
                 return None
             now = await database_clock(session)
-            deadline = min(
-                mission.warrant.expires_at,
-                lease.expires_at,
-                lease.hard_deadline,
-                mission.started_at + timedelta(seconds=mission.spec.resources.max_elapsed_seconds),
-            )
+            deadline = min(lease.expires_at, _hard_deadline(mission, lease))
             if now + timedelta(seconds=_QUOTE.seconds) >= deadline:
                 return None
             # The lifecycle gate already reserved this exact action. Permit
@@ -976,9 +985,7 @@ class LocalVerifiedDelivery:
             hold.expires_at,
             hold.started_at + timedelta(seconds=hold.amount.seconds),
             lease.expires_at,
-            lease.hard_deadline,
-            mission.warrant.expires_at,
-            mission.started_at + timedelta(seconds=mission.spec.resources.max_elapsed_seconds),
+            _hard_deadline(mission, lease),
             *(approval.expires_at for approval in approvals),
         )
         if now >= deadline:
@@ -1224,6 +1231,11 @@ class _LocalDeliveryAuthorizationStore(PostgresAuthorizationStore):
     request. PRDeliveryService's ordinary claim path uses the persisted permit.
     """
 
+    async def commit_authorization(self, request, state, decision, permit):
+        if decision.outcome is DecisionOutcome.REQUIRE_APPROVAL:
+            return False
+        return await super().commit_authorization(request, state, decision, permit)
+
     async def _budget_available(self, session, mission, request, now, *, permit_row):
         if permit_row is not None or mission.state is not MissionState.DELIVERING:
             return await super()._budget_available(
@@ -1325,6 +1337,11 @@ class _DeliveryLifecycleGate:
         decision = evaluate_action(runtime.request, resolved.state, now=now)
         if decision.binding is None or decision.authority_epoch != runtime.binding.authority_epoch:
             return None
+        if (
+            target is MissionState.WAITING_APPROVAL
+            and decision.outcome is not DecisionOutcome.REQUIRE_APPROVAL
+        ):
+            return None
         pending = await session.scalar(
             select(AuthorityDecision)
             .where(
@@ -1335,30 +1352,39 @@ class _DeliveryLifecycleGate:
                 AuthorityDecision.outcome == DecisionOutcome.REQUIRE_APPROVAL,
                 AuthorityDecision.approval_deadline.is_not(None),
             )
-            .order_by(AuthorityDecision.approval_deadline)
+            .order_by(AuthorityDecision.approval_deadline, AuthorityDecision.id)
             .limit(1)
         )
-        if (
-            pending is None
-            or now >= pending.approval_deadline
-            or PolicyDecision.model_validate(pending.decision).binding != decision.binding
-        ):
-            return None
-        deadline = min(
-            lease.expires_at, resolved.state.snapshot.valid_until, pending.approval_deadline
-        )
+        if pending is None:
+            if target is not MissionState.WAITING_APPROVAL:
+                return None
+            pending_id = decision.decision_id
+            approval_deadline = min(now + APPROVAL_WINDOW, _hard_deadline(mission, lease))
+            await persist_decision(
+                session,
+                decision,
+                operation_id=runtime.pins.operation_id,
+                approval_deadline=approval_deadline,
+            )
+        else:
+            if (
+                now >= pending.approval_deadline
+                or decision_record(pending).binding != decision.binding
+            ):
+                return None
+            pending_id = pending.id
+            approval_deadline = pending.approval_deadline
+        deadline = min(lease.expires_at, resolved.state.snapshot.valid_until, approval_deadline)
         evidence = {
             "kind": "local_fixture_delivery_gate_v1",
             "pins": contract_digest(runtime.pins),
             "checkpoint": runtime.material.checkpoint_digest,
             "verification": runtime.material.verification_digest,
-            "pending_decision": str(pending.id),
+            "pending_decision": str(pending_id),
         }
         checks = [GateCheck.ACTOR_AUTHORIZED, GateCheck.CURRENT_AUTHORITY]
         if target is MissionState.WAITING_APPROVAL:
-            if decision.outcome is not DecisionOutcome.REQUIRE_APPROVAL:
-                return None
-            decision_id = pending.id
+            decision_id = pending_id
             checks.append(GateCheck.APPROVAL_REQUIRED)
         else:
             if (

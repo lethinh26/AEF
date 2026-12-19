@@ -42,10 +42,14 @@ claim, and reserves a conservative two logical delivery operations
 gateway. The two logical units are not individual Git subprocesses or HTTP
 requests. No quote is accepted from the model.
 
-After `runtime.authorizer().authorize(runtime.request)` records an exact
-pending decision, `runtime.wait_for_approval()` checks that persisted decision,
-live authority, independent artifact bytes, current lease and absence of prior
-unreconciled effects before recording WAITING_APPROVAL. Following the required
+Call `runtime.wait_for_approval()` directly from READY_TO_DELIVER. It checks
+live authority, independent artifact bytes, the current lease and absence of
+unreconciled effects. The review request and WAITING_APPROVAL event commit
+together or both roll back. New requests expire after five minutes or at the
+earliest mission, warrant or lease hard deadline, whichever comes first.
+An existing exact request keeps its original deadline; retries after
+transition cannot add another request. The local
+authorizer cannot enqueue reviews separately. Following the required
 independent approvals, `runtime.enter_delivering()` reevaluates the same action
 under the tenant lock and atomically reserves the real two-operation budget
 alongside the DELIVERING transition and its decision/event. A lifecycle denial

@@ -23,13 +23,14 @@ from aeo_contracts.pr_delivery import DeliveryState
 from aeo_github.pr_delivery import GitHubPRDelivery
 from aeo_platform.authority import database_clock, effective_epoch, lock_authority
 from aeo_platform.authority_gateway import load_runtime_snapshot
-from aeo_platform.authority_models import AuthorityPermit
+from aeo_platform.authority_models import AuthorityDecision, AuthorityPermit
 from aeo_platform.budget_models import BudgetAccount, BudgetReservation
 from aeo_platform.budgets import get_budget_reservation
 from aeo_platform.db import get_session
 from aeo_platform.local_mission_executor import LocalMissionExecutor
 from aeo_platform.local_mission_start import LocalMissionStarter
 from aeo_platform.local_verified_delivery import LocalVerifiedDelivery
+from aeo_platform.mission_models import MissionEvent
 from aeo_platform.mission_workspace_custody import WorkspaceCustody
 from aeo_platform.models import ArtifactMetadata, Asset, AuditEvent, IdempotencyKey
 from aeo_platform.portfolio import get_resource_lease
@@ -332,15 +333,32 @@ async def test_verified_executor_to_native_git_and_pr_intent(
                 Body=runtime.material.candidate.artifact,
             )
 
+        async def pending_decisions():
+            async with sessions() as session:
+                return tuple(
+                    await session.scalars(
+                        select(AuthorityDecision).where(
+                            AuthorityDecision.tenant_id == binding.tenant_id,
+                            AuthorityDecision.operation_id == runtime.pins.operation_id,
+                            AuthorityDecision.outcome == DecisionOutcome.REQUIRE_APPROVAL,
+                        )
+                    )
+                )
+
         gateway = runtime.authorizer()
+        assert (await gateway.authorize(runtime.request)).decision.outcome is DecisionOutcome.DENY
+        assert not await pending_decisions()
+
+        waiting = await runtime.wait_for_approval()
+        assert waiting.mission.state is MissionState.WAITING_APPROVAL and not waiting.replayed
+        (pending,) = await pending_decisions()
+        assert pending.binding_digest is not None and pending.approval_deadline is not None
+        async with sessions() as session:
+            waiting_event = await session.get(MissionEvent, waiting.event_id)
+        assert waiting_event is not None and waiting_event.policy_decision_id == pending.id
         with pytest.raises(ValueError):
             await runtime.wait_for_approval()
-        pending = await gateway.authorize(runtime.request)
-        assert pending.decision.outcome is DecisionOutcome.REQUIRE_APPROVAL, (
-            pending.decision.reason_code
-        )
-        waiting = await runtime.wait_for_approval()
-        assert waiting.mission.state is MissionState.WAITING_APPROVAL
+        assert [row.id for row in await pending_decisions()] == [pending.id]
         with pytest.raises(ValueError):
             await runtime.enter_delivering()
         # Exercise the real authenticated HTTP boundary, not just direct
@@ -356,8 +374,8 @@ async def test_verified_executor_to_native_git_and_pr_intent(
         app.dependency_overrides[get_session] = session_dependency
         app.dependency_overrides[get_access_context] = lambda: access
         monkeypatch.setattr(governance, "ArtifactStore", lambda: store)
-        url = f"/v1/approvals/{pending.decision.decision_id}"
-        payload = {"binding_digest": contract_digest(pending.decision.binding), "approve": True}
+        url = f"/v1/approvals/{pending.id}"
+        payload = {"binding_digest": pending.binding_digest, "approve": True}
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://fixture"

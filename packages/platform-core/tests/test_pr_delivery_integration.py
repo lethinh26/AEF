@@ -8,6 +8,8 @@ No live transport or credentials.
 import asyncio
 import json
 import os
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -17,6 +19,9 @@ from aeo_contracts.governance import ActionKind, ControlMode, DecisionOutcome, c
 from aeo_contracts.missions import MissionState
 from aeo_contracts.pr_delivery import DeliveryState, PRDeliveryPins, PRObservation
 from aeo_github.pr_delivery import GitHubPRDelivery
+from aeo_platform import missions
+from aeo_platform.authority import get_authority_status, list_pending_approvals
+from aeo_platform.local_verified_delivery import LocalVerifiedDelivery
 from aeo_platform.models import Asset
 from aeo_platform.pr_delivery import PRDeliveryDenied, PRDeliveryService
 from aeo_platform.pr_delivery_models import PRDeliveryIntent
@@ -99,7 +104,7 @@ class ControlledRemote:
 
 
 @pytest.fixture
-async def delivery(authority_fixture):  # noqa: F811
+async def verified(authority_fixture):  # noqa: F811
     authority = authority_fixture
     repo = f"fixture/repo-{authority.tenant.hex}"
     async with authority.ledger.sessions() as session, session.begin():
@@ -125,6 +130,61 @@ async def delivery(authority_fixture):  # noqa: F811
         head_commit="f" * 40,
     )
     request = authority.request(ActionKind.CREATE_PR, args_digest=contract_digest(pins))
+    return authority, view, pins, request
+
+
+async def test_review_request_rolls_back_with_mission_event(verified, monkeypatch):
+    authority, view, pins, request = verified
+    _, store = authority.gateway(pins.operation_id)
+    status = await authority.run(get_authority_status, actor=authority.owner)
+    lease = SimpleNamespace(
+        expires_at=view.warrant.expires_at, hard_deadline=view.warrant.expires_at
+    )
+    runtime = SimpleNamespace(
+        coordinator=authority.owner,
+        custody=authority.ledger,
+        binding=SimpleNamespace(
+            tenant_id=pins.tenant_id,
+            mission_id=pins.mission_id,
+            authority_epoch=status.authority_epoch,
+        ),
+        pins=pins,
+        request=request,
+        material=SimpleNamespace(
+            checkpoint_digest=view.checkpoint.digest, verification_digest=ARTIFACT
+        ),
+        _store=lambda: store,
+        _live=AsyncMock(return_value=(view, lease)),
+        _ledger_clear=AsyncMock(return_value=True),
+        _reservation=AsyncMock(return_value=None),
+    )
+
+    async def submit():
+        return await LocalVerifiedDelivery._advance(
+            runtime, MissionState.READY_TO_DELIVER, MissionState.WAITING_APPROVAL
+        )
+
+    reviewer = authority.reviewers[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            missions, "_append_event", AsyncMock(side_effect=RuntimeError("event failed"))
+        )
+        with pytest.raises(RuntimeError, match="event failed"):
+            await submit()
+    assert not await authority.run(list_pending_approvals, actor=reviewer)
+    assert (await authority.ledger.current()).state is MissionState.READY_TO_DELIVER
+
+    waiting = await submit()
+    assert waiting.mission.state is MissionState.WAITING_APPROVAL
+    (pending,) = await authority.run(list_pending_approvals, actor=reviewer)
+    assert pending.operation_id == pins.operation_id
+    events = await authority.ledger.assert_audit()
+    assert events[-1].policy_decision_id == pending.decision_id
+
+
+@pytest.fixture
+async def delivery(verified):
+    authority, view, pins, request = verified
     gateway, _ = authority.gateway(pins.operation_id)
     pending = await gateway.authorize(request)
     assert pending.decision.outcome == DecisionOutcome.REQUIRE_APPROVAL

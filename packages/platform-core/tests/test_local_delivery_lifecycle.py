@@ -19,6 +19,21 @@ from aeo_platform.authority_gateway import PostgresAuthorizationStore
 from aeo_platform.budgets import _request_digest
 
 
+@pytest.mark.parametrize("shortest", ["mission", "warrant", "lease"])
+def test_delivery_hard_deadline_respects_each_limit(shortest):
+    start = datetime(2026, 5, 4, tzinfo=UTC)
+    early, late = start + timedelta(minutes=1), start + timedelta(minutes=10)
+    mission = SimpleNamespace(
+        started_at=start,
+        warrant=SimpleNamespace(expires_at=early if shortest == "warrant" else late),
+        spec=SimpleNamespace(
+            resources=SimpleNamespace(max_elapsed_seconds=60 if shortest == "mission" else 600)
+        ),
+    )
+    lease = SimpleNamespace(hard_deadline=early if shortest == "lease" else late)
+    assert delivery._hard_deadline(mission, lease) == early
+
+
 @pytest.fixture
 def admission(monkeypatch):
     now = datetime(2026, 5, 4, tzinfo=UTC)
