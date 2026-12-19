@@ -96,6 +96,7 @@
 @media (max-width: 900px) {
   .goal-workspace { grid-template-columns: minmax(0, 1fr); }
   .goal-list { max-height: 260px; overflow-y: auto; }
+  .goal-list-row:focus-visible { outline-offset: -3px; }
 }
 @media (max-width: 640px) {
   .goal-os .goal-panel-header { flex-wrap: wrap; }

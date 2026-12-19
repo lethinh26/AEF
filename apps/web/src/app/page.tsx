@@ -15,7 +15,8 @@ type Overview = {
 
 export default async function HomePage() {
   const overview = await readObserver<Overview>("/v1/overview");
-  const coverage = overview?.sources_configured ? overview.sources_synced / overview.sources_configured : null;
+  const coverage = overview && overview.sources_configured > 0 && overview.sources_synced <= overview.sources_configured
+    ? Math.floor(100 * overview.sources_synced / overview.sources_configured) : null;
   const sourceState = overview?.primary_source_status === "active"
     ? overview.primary_source_sync_status : overview?.primary_source_status;
 
@@ -37,18 +38,20 @@ export default async function HomePage() {
             <Link className="panel-link" href="/sources">View sources <Icon name="arrow" size={16} /></Link>
           </div>
           <div className="sync-body">
-            <div className="sync-dial" aria-hidden="true">
-              <svg viewBox="0 0 100 100" fill="none" strokeWidth="6" strokeLinecap="round">
+            <div className="sync-dial">
+              <svg aria-hidden="true" viewBox="0 0 100 100" fill="none" strokeWidth="6" strokeLinecap="round">
                 <circle cx="50" cy="50" r="43" pathLength="100" stroke="var(--line)" strokeDasharray="75 100" />
-                {coverage !== null && coverage > 0 && <circle cx="50" cy="50" r="43" pathLength="100" stroke="var(--accent)" strokeDasharray={`${75 * coverage} 100`} />}
+                {coverage !== null && coverage > 0 && <circle cx="50" cy="50" r="43" pathLength="100" stroke="var(--accent)" strokeDasharray={`${0.75 * coverage} 100`} />}
               </svg>
-              <strong>{coverage === null ? "—" : Math.round(coverage * 100) + "%"}</strong>
-              <span>{overview?.sources_configured === 0 ? "No active sources" : "Synced"}</span>
+              <strong>{coverage === null ? "—" : `${coverage}%`}</strong>
+              <span>{overview?.sources_configured === 0 ? "No active sources" : coverage === null ? "Unavailable" : "Synced"}</span>
             </div>
             <dl>
               <div><dt>Active sources</dt><dd>{overview?.sources_configured ?? "—"}</dd></div>
               <div><dt>Synced at least once</dt><dd>{overview?.sources_synced ?? "—"}</dd></div>
-              <div><dt>Awaiting credentials</dt><dd>{overview?.sources_waiting_for_credential ?? "—"}</dd></div>
+              {overview && overview.sources_waiting_for_credential > 0 && (
+                <div><dt>Awaiting credentials (local)</dt><dd>{overview.sources_waiting_for_credential}</dd></div>
+              )}
             </dl>
           </div>
           <div className="primary-source">

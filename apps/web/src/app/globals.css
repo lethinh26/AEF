@@ -255,7 +255,7 @@ button:disabled { box-shadow: none; cursor: not-allowed; opacity: .58; }
   .sidebar .menu-toggle { display: inline-flex; }
   .menu-toggle[aria-expanded="false"] + .navigation, .sidebar-footer { display: none; }
   .navigation { grid-template-columns: repeat(3, 1fr); margin: 20px 0 0; width: 100%; }
-  .topbar { background: none; height: 70px; position: static; }
+  .topbar { background: none; flex-wrap: wrap; height: auto; min-height: 70px; padding-block: 10px; position: static; }
   .data-page { padding-top: 10px; }
   .world-layout { grid-template-columns: minmax(0, 1fr); }
 }
@@ -280,6 +280,7 @@ button:disabled { box-shadow: none; cursor: not-allowed; opacity: .58; }
   .data-page-header { margin-bottom: 24px; }
   .goal-field :is(input:not([type=checkbox]), select, textarea), .opportunity-triage input { font-size: 16px; }
   .world-asset-footer, .opportunity-evidence-row, .evidence-list-heading { flex-wrap: wrap; gap: 7px 14px; }
+  .opportunity-evidence-row > div { flex-basis: 100%; }
   .source-card-main { max-width: 100%; }
   .credential-notice { flex-direction: column; gap: 8px; }
   .source-sync-control, .opportunity-recompute-control, .source-card-meta { align-items: flex-start; }
