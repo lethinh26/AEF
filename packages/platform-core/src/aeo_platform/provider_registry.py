@@ -532,6 +532,14 @@ class PostgresProviderRegistry:
         This does not claim the allocation, reserve money or issue credentials.
         The starter must atomically claim and recheck all pins before dispatch.
         """
+        return await self._bind_lease(session, coordinator, lease_id, provider_id, active=False)
+
+    async def bind_executing(
+        self, session, *, coordinator, lease_id, provider_id
+    ) -> RuntimeBinding:
+        return await self._bind_lease(session, coordinator, lease_id, provider_id, active=True)
+
+    async def _bind_lease(self, session, coordinator, lease_id, provider_id, *, active):
         if coordinator.type is not PrincipalType.SERVICE_WORKER:
             raise AuthorityError(AuthorityErrorCode.DENIED)
         global_row, local = await lock_authority(session, coordinator.tenant_id)
@@ -542,13 +550,13 @@ class PostgresProviderRegistry:
         row, profile = await _current(session, coordinator.tenant_id, provider_id)
         now = await database_clock(session)
         if (
-            lease.state is not LeaseState.ALLOCATED
+            lease.state is not (LeaseState.ACTIVE if active else LeaseState.ALLOCATED)
             or coordinator.id == lease.principal.id
             or now >= min(lease.expires_at, lease.hard_deadline)
             or effective_epoch(global_row, local) != lease.authority_epoch
             or mission is None
             or warrant is None
-            or mission.state is not MissionState.RESERVING
+            or mission.state is not (MissionState.EXECUTING if active else MissionState.RESERVING)
             or mission.current_plan_version != lease.plan_version
             or contract_digest(warrant) != lease.warrant_digest
             or warrant.principal != lease.principal

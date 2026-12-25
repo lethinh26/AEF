@@ -11,7 +11,8 @@ import pytest
 from aeo_contracts.governance import ActionKind, Principal, PrincipalType, RiskClass
 from aeo_contracts.missions import DeliveryKind
 from aeo_contracts.pr_delivery import DeliveryState
-from aeo_contracts.verification import OwnerAuthority, RunnerProfile, TestRegistration
+from aeo_contracts.verification import OwnerAuthority, RunnerProfile
+from aeo_contracts.verification import TestRegistration as Registration
 from aeo_platform.docker_case_verifier import CLIAssertion, DockerCLIExecutor
 from aeo_platform.local_mission_executor import LocalExecutionDenied
 from aeo_platform.object_store import ArtifactStore
@@ -30,6 +31,7 @@ from aeo_worker.mission_runtime import (
     PublicCase,
     compose_installed_worker,
 )
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 PROFILE = "sha256:" + "1" * 64
@@ -56,7 +58,7 @@ def installation(tmp_path):
     sandbox = DockerCLIExecutor.create(
         docker, "unix:///var/run/docker.sock", image_id=IMAGE, entrypoint="main.sh"
     )
-    registration = TestRegistration(
+    registration = Registration(
         tenant_id=tenant,
         asset_id=asset,
         command_ref="test:protected",
@@ -142,6 +144,20 @@ def test_installed_composition_is_scoped_and_never_resolves_secret_on_startup(
     assert {entry.tenant_id for entry in executor.secrets.manifest.secrets} == {manifest.tenant_id}
     assert len(executor.starter.tests.entries) == 1
     assert executor.public_tests == ()
+    assert executor.native_driver_process is False
+    with pytest.raises(ValidationError):
+        MissionWorkerManifest.model_validate(
+            manifest.model_dump() | {"native_driver_process": "false"}
+        )
+    enabled = compose_installed_worker(
+        async_sessionmaker(),
+        manifest.model_copy(update={"native_driver_process": True}),
+        provider,
+        bodies,
+        root=tmp_path / "secrets",
+        store=ArtifactStore("fixture"),
+    )
+    assert enabled.dispatcher.executor.native_driver_process is True
     assert not (tmp_path / "fixture-key").exists()
 
 
@@ -416,8 +432,11 @@ def test_invalid_installation_fails_closed(installation, tmp_path, invalid):
         )
 
 
-async def test_run_keeps_dispatch_and_outcome_sweeps_independent():
-    manifest = SimpleNamespace(auto_schedule=False, poll_seconds=0, schedule_seconds=0)
+@pytest.mark.parametrize("recover", [False, True])
+async def test_run_keeps_dispatch_and_outcome_sweeps_independent(recover):
+    manifest = SimpleNamespace(
+        auto_schedule=False, poll_seconds=0, schedule_seconds=0, native_driver_process=recover
+    )
     dispatcher = AsyncMock()
     observer = AsyncMock()
     cursor = uuid4()
@@ -454,6 +473,7 @@ async def test_run_keeps_dispatch_and_outcome_sweeps_independent():
         finally:
             sweep_stopped.set()
 
+    dispatcher.recover_one.return_value = None
     dispatcher.dispatch_one.side_effect = dispatch_one
     observer.sweep.side_effect = sweep
     worker = InstalledMissionWorker(manifest, dispatcher, observer)
@@ -470,6 +490,7 @@ async def test_run_keeps_dispatch_and_outcome_sweeps_independent():
             await asyncio.wait_for(task, timeout=2)
 
     assert sweep_stopped.is_set()
+    assert dispatcher.recover_one.await_count == int(recover)
     dispatcher.executor.starter.sandbox.attest.assert_awaited_once()
     sessions = dispatcher.executor.starter.sessions
     assert observer.sweep.await_args_list == [

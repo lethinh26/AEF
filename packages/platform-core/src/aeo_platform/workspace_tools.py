@@ -228,7 +228,9 @@ class LocalRepositoryRegistry:
         ):
             raise WorkspaceDenied("invalid_repository_registry")
 
-    async def open_workspace(self, authority, binding: RuntimeBinding) -> MissionWorkspace:
+    async def open_workspace(
+        self, authority, binding: RuntimeBinding, *, additional_protected_paths=()
+    ) -> MissionWorkspace:
         row = next(
             (
                 row
@@ -247,7 +249,9 @@ class LocalRepositoryRegistry:
         fresh = await authority.check(binding)
         if fresh.grant_digest != access.grant_digest:
             raise WorkspaceDenied("workspace_binding_mismatch")
-        return MissionWorkspace.open(binding, fresh, baseline)
+        return MissionWorkspace.open(
+            binding, fresh, baseline, additional_protected_paths=additional_protected_paths
+        )
 
 
 @dataclass(frozen=True, slots=True, repr=False)

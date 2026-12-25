@@ -456,6 +456,28 @@ class RuntimeBoundaryCustody:
                 )
                 await session.delete(reservations[0])
 
+    async def restore_workspace(self, binding: RuntimeBinding) -> RuntimeBoundary:
+        """Populate an unused workspace only after validating the full durable chain."""
+        async with self.workspace._lock:
+            if self.workspace._executed or self.workspace.digest != self.workspace.baseline.digest:
+                raise CustodyDenied("boundary_workspace_not_fresh")
+            loaded = await self.load_latest(binding)
+            self.workspace.check()
+            self.workspace._candidate = loaded.candidate
+            self.workspace._executed.update(loaded.executed_permit_ids)
+            return loaded.boundary
+
+    async def reload_live(self, binding: RuntimeBinding) -> RuntimeBoundary:
+        """A surviving supervisor must still own the exact committed workspace."""
+        async with self.workspace._lock:
+            loaded = await self.load_latest(binding)
+            if (
+                loaded.candidate.digest != self.workspace.digest
+                or loaded.executed_permit_ids != self.workspace._executed
+            ):
+                raise CustodyDenied("boundary_live_workspace_mismatch")
+            return loaded.boundary
+
     async def load_latest(self, binding: RuntimeBinding) -> LoadedBoundary:
         """Read only under the original live lease; never dispatch or rebind.
 

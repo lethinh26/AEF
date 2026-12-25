@@ -143,6 +143,8 @@ def completion_digest(answer: NativeCompletion):
 
 
 class RuntimeBoundarySink(Protocol):
+    async def reload_live(self, binding: RuntimeBinding) -> RuntimeBoundary: ...
+
     async def record(
         self, binding: RuntimeBinding, access: RuntimeAccess, boundary: RuntimeBoundary
     ): ...
