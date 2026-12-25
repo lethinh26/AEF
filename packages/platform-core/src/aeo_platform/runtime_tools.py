@@ -126,6 +126,8 @@ class RuntimeToolGateway:
         binding: RuntimeBinding,
         access: RuntimeAccess,
         call: NativeCall,
+        *,
+        deny_only: bool = False,
     ) -> RuntimeToolOutput:
         # A parsed native proposal has a bounded protocol call ID even if the
         # tool is unavailable or its arguments are invalid. Record a closed
@@ -147,6 +149,8 @@ class RuntimeToolGateway:
                 args_digest = digest_tool_arguments(normalized)
             except (ValidationError, TypeError, ValueError):
                 raise RuntimeDenied(RuntimeReason.INVALID_TOOL_ARGUMENTS) from None
+            if deny_only:
+                raise RuntimeDenied(RuntimeReason.TOOL_DENIED)
         except RuntimeDenied as error:
             await self.ledger.tool_trace(
                 binding,

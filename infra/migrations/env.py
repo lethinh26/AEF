@@ -12,6 +12,7 @@ from aeo_platform import (  # noqa: F401
     portfolio_models,
     pr_delivery_models,
     provider_models,
+    world_event_models,
 )
 from aeo_platform.config import get_settings
 from aeo_platform.models import Base

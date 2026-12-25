@@ -53,15 +53,16 @@ access controls, encryption and retention; this change does not establish
 production RLS, immutability, secret detection completeness or deletion.
 The existing egress checks and exact credential screening are retained.
 
-This is not M01 exact-step process restart. There is no replacement-executor
-generation, independently observed child termination, lease takeover,
-transcript continuation, or re-dispatch path. Provider settlement and the
-boundary barrier are separate transactions; a crash between them is a gap,
-not replay permission. Reusing an expired lease or resetting BLOCKED to
-EXECUTING is prohibited. A future continuation must establish quiescent
-effects and fresh authority before using these records, and must pass the
-actual step-7 kill/restart acceptance case. No unknown external effect can be
-replayed simply because its cost has been charged.
+With `native_driver_process` enabled, a surviving supervisor can replace a
+terminated dialogue child once under the original live lease. It checks the
+committed transcript, workspace, permits and current authority before starting
+a new generation. The child cannot perform provider or tool effects.
+A new supervisor on the same host may restore the committed workspace under
+an exclusive OS lock on the original lease marker. The startup check rejects
+changed preparation pins, unknown effects and expired authority. It reconstructs
+previous exchanges and request counts before continuing. A completed candidate
+goes straight to independent verification without a new model call. A crash between provider settlement
+and checkpoint publication does not authorize replay.
 
 ## Verification
 
@@ -72,7 +73,10 @@ PostgreSQL/S3/Git/Docker installed-executor test checks reload through a fresh
 in-memory workspace after a patch, tampered object and wrong-run rejection,
 refusal during a subsequent started provider operation, and the unchanged
 final independent-verification path. Provider HTTP is controlled transport.
-These are not physical process-restart or live-provider acceptance.
+The `driver_exit` case kills the dialogue process at committed step 7, before
+accepting the candidate digest. Its replacement completes verification with
+four provider requests, three tool permits and no repeated effect. This uses
+PostgreSQL 17, a local Moto S3 endpoint, Git and Docker, not a live provider.
 
 The seven focused boundary tests and 54 native runtime tests passed as
 part of a 73-test focused regression. The four installed executor cases,

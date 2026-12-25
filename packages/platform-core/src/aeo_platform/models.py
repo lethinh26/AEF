@@ -76,7 +76,9 @@ class Goal(Base):
         PGUUID(as_uuid=True), ForeignKey("identity.users.id"), nullable=False
     )
     current_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
-    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    row_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
     last_reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str] = mapped_column(String(24), nullable=False, default="draft")
     created_at: Mapped[datetime] = mapped_column(
@@ -118,6 +120,9 @@ class SourceConnection(Base):
     __tablename__ = "source_connections"
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", "external_id", name="uq_source_connection"),
+        UniqueConstraint(
+            "tenant_id", "id", "asset_id", name="uq_source_connection_tenant_asset_id"
+        ),
         Index("ix_source_connections_due", "status", "sync_status", "next_sync_at"),
         Index(
             "ix_source_connections_retry_after",
@@ -175,9 +180,7 @@ class SourceConnection(Base):
 class Observation(Base):
     __tablename__ = "observations"
     __table_args__ = (
-        UniqueConstraint(
-            "tenant_id", "source_key", "source_event_id"
-        ),
+        UniqueConstraint("tenant_id", "source_key", "source_event_id"),
         UniqueConstraint("tenant_id", "id"),
         Index("ix_observations_tenant_observed", "tenant_id", text("observed_at DESC")),
         Index(
@@ -260,7 +263,8 @@ class ClaimEvidence(Base):
     __tablename__ = "claim_evidence"
     __table_args__ = (
         ForeignKeyConstraint(
-            ["tenant_id", "claim_id"], ["world.claims.tenant_id", "world.claims.id"],
+            ["tenant_id", "claim_id"],
+            ["world.claims.tenant_id", "world.claims.id"],
             ondelete="CASCADE",
         ),
         ForeignKeyConstraint(
@@ -459,9 +463,7 @@ class Finding(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "fingerprint"),
         UniqueConstraint("tenant_id", "id"),
-        CheckConstraint(
-            "confidence >= 0 AND confidence <= 1", name="findings_confidence_check"
-        ),
+        CheckConstraint("confidence >= 0 AND confidence <= 1", name="findings_confidence_check"),
         Index("ix_findings_tenant_status", "tenant_id", "status"),
         {"schema": "analysis"},
     )
@@ -508,7 +510,9 @@ class Opportunity(Base):
     score: Mapped[float | None] = mapped_column(Numeric(8, 4))
     risk_class: Mapped[str | None] = mapped_column(String(24))
     assessment: Mapped[dict[str, Any] | None] = mapped_column(JSON_DOCUMENT)
-    row_version: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    row_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default=text("1")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

@@ -36,6 +36,7 @@ class Settings(BaseSettings):
     # Optional flat filename mounted under /run/secrets, never a client path.
     provider_manifest_name: str | None = None
     mission_worker_manifest_name: str | None = None
+    world_event_manifest_name: str | None = None
 
     @property
     def github_token_value(self) -> str | None:

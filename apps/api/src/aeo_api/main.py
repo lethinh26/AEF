@@ -5,6 +5,7 @@ from aeo_platform.config import get_settings
 from aeo_platform.db import get_session_factory
 from aeo_platform.logging import configure_logging
 from aeo_platform.provider_secrets import build_mounted_probe_runner
+from aeo_platform.world_event_installation import load_world_ingress
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -18,6 +19,7 @@ from aeo_api.routes.portfolio import router as portfolio_router
 from aeo_api.routes.providers import router as providers_router
 from aeo_api.routes.sources import router as sources_router
 from aeo_api.routes.world import router as world_router
+from aeo_api.routes.world_events import router as world_events_router
 
 
 @asynccontextmanager
@@ -28,7 +30,14 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         application.state.provider_probe_runner = build_mounted_probe_runner(
             get_session_factory(), settings.provider_manifest_name
         )
-    yield
+    if settings.world_event_manifest_name:
+        application.state.world_event_ingress_registry = load_world_ingress(
+            settings.world_event_manifest_name
+        )
+    try:
+        yield
+    finally:
+        application.state.world_event_ingress_registry = None
 
 
 def create_app() -> FastAPI:
@@ -58,6 +67,7 @@ def create_app() -> FastAPI:
     application.include_router(sources_router)
     application.include_router(opportunities_router)
     application.include_router(world_router)
+    application.include_router(world_events_router)
     application.include_router(goals_router)
     application.include_router(missions_router)
     application.include_router(governance_router)

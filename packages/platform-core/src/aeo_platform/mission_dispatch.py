@@ -2,7 +2,7 @@
 
 Only configured service workers consume persisted allocations. Startup
 readiness is a narrowing predicate, not authority or an execution permit.
-An interrupted active execution is never replayed automatically.
+Only committed checkpoints under an unchanged live lease may be resumed.
 """
 
 from dataclasses import dataclass
@@ -124,6 +124,33 @@ class MissionDispatcher:
     async def sweep(self) -> int:
         async with self.executor.starter.sessions.begin() as session:
             return await sweep_resource_leases(session, actor=self.actor)
+
+    async def recover_one(self) -> LocalExecutionResult | None:
+        """Startup only. Never steal an expired lease or re-enter delivery."""
+        if not self.executor.native_driver_process:
+            return None
+        async with self.executor.starter.sessions.begin() as session:
+            await lock_authority(session, self.actor.tenant_id)
+            _, config = await _current_config(session, self.actor.tenant_id)
+            await _scheduler_actor(session, self.actor, config)
+            now = await database_clock(session)
+            if config is None or config.mission_slots != 1 or not self.assets:
+                raise LocalExecutionDenied("single_slot_installation_required")
+            ids = tuple(
+                await session.scalars(
+                    select(ResourceLeaseRow.id)
+                    .where(
+                        ResourceLeaseRow.tenant_id == self.actor.tenant_id,
+                        ResourceLeaseRow.asset_id.in_(self.assets),
+                        ResourceLeaseRow.state == LeaseState.ACTIVE,
+                        ResourceLeaseRow.expires_at > now,
+                    )
+                    .limit(2)
+                )
+            )
+        if len(ids) != 1:
+            return None
+        return await self.executor.recover_active(ids[0])
 
     async def dispatch_one(self) -> LocalExecutionResult | None:
         sessions = self.executor.starter.sessions

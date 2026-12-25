@@ -121,6 +121,7 @@ class MissionWorkerManifest(FrozenContract):
     owner_authority: OwnerAuthority
     oracles: tuple[OracleMount, ...] = Field(min_length=1, max_length=16, repr=False)
     public_cases: tuple[PublicCase, ...] = Field(default=(), max_length=8, repr=False)
+    native_driver_process: bool = Field(default=False, strict=True)
     auto_schedule: bool = Field(default=False, strict=True)
     github_draft: GitHubDraft | None = None
     poll_seconds: Annotated[int, Field(strict=True, ge=1, le=30)] = 2
@@ -205,6 +206,13 @@ class InstalledMissionWorker:
             await asyncio.sleep(self.manifest.schedule_seconds)
 
     async def _dispatch_missions(self) -> None:
+        if self.manifest.native_driver_process:
+            try:
+                resumed = await self.dispatcher.recover_one()
+                if resumed is not None:
+                    logger.info("mission_recovered", state=resumed.state.value)
+            except Exception as error:
+                logger.warning("mission_recovery_unavailable", error_type=type(error).__name__)
         last_schedule: float | None = None
         while True:
             try:
@@ -425,6 +433,7 @@ def compose_installed_worker(
                 )
                 for item in manifest.public_cases
             ),
+            native_driver_process=manifest.native_driver_process,
             outcome_observer=observer,
             tool_runner_actor=principal(manifest.tool_runner_id),
             draft_repository=draft_repository,

@@ -194,9 +194,9 @@ class LocalMissionStarter:
             phase=phase,
         )
 
-    async def _plan(self, session, mission, binding, asset):
+    async def _plan(self, session, mission, binding, asset, *, recovering=False):
         if (
-            mission.started_at is not None
+            (mission.started_at is not None) != recovering
             or mission.checkpoint is not None
             or ActionKind.READ_CODE not in mission.warrant.scope.actions
             or ActionKind.READ_CODE not in mission.spec.permissions.requested_actions
@@ -300,6 +300,26 @@ class LocalMissionStarter:
         ):
             raise StartDenied("provider_unavailable")
         return provider
+
+    async def validate_recovery(self, session, mission, binding, asset):
+        from aeo_platform.models import AuditEvent
+
+        _, pins, plan = await self._plan(session, mission, binding, asset, recovering=True)
+        await self._provider(session, binding, mission, asset)
+        event = await session.scalar(
+            select(AuditEvent).where(
+                AuditEvent.tenant_id == binding.tenant_id,
+                AuditEvent.correlation_id == binding.run_id,
+                AuditEvent.action == "runtime.preparation.settled",
+                AuditEvent.outcome == "settled",
+            )
+        )
+        if (
+            event is None
+            or event.details.get("plan_digest") != plan
+            or event.details.get("required_oracles") != pins
+        ):
+            raise StartDenied("recovery_plan_changed")
 
     async def start(self, coordinator: Principal, binding: RuntimeBinding) -> MissionWorkspace:
         if (

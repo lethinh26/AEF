@@ -85,7 +85,19 @@ async def providers_cleanup(portfolio):  # noqa: F811
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["success", "429", "revoked", "outcome_required"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "success",
+        "driver_exit",
+        "restart_2",
+        "restart_3",
+        "restart_7",
+        "429",
+        "revoked",
+        "outcome_required",
+    ],
+)
 async def test_supervised_native_mission_execution(
     portfolio,  # noqa: F811
     local_repository,  # noqa: F811
@@ -96,6 +108,13 @@ async def test_supervised_native_mission_execution(
     tmp_path,
     monkeypatch,
 ):
+    class SupervisorExit(BaseException):
+        pass
+
+    restart = int(mode[-1]) if mode.startswith("restart_") else None
+    supervised = mode == "driver_exit" or restart is not None
+    if supervised:
+        mode = "success"
     root, git, commit, loader = local_repository
     auth = portfolio.authority
     spec = auth.ledger.spec
@@ -220,6 +239,33 @@ async def test_supervised_native_mission_execution(
             ),
             response(candidate="Candidate prepared"),
         ]
+    if supervised:
+        from aeo_platform.native_driver_process import NativeDriverProcess
+
+        transport.replies.insert(
+            1,
+            response(
+                name="read_file",
+                call_id="inspect-repair",
+                arguments=json.dumps(
+                    {"base_commit": commit, "workspace_digest": fixed.digest, "path": "main.sh"}
+                ),
+            ),
+        )
+        generations = []
+        original_action = NativeDriverProcess.next_action
+
+        async def interrupt(driver):
+            generations.append(driver.generation)
+            if restart and len(generations) == restart + 1:
+                with pytest.raises(OSError):
+                    await dispatcher.recover_one()
+                raise SupervisorExit
+            if not restart and len(generations) == 8:  # Initial cursor is step zero.
+                await driver.kill()
+            return await original_action(driver)
+
+        monkeypatch.setattr(NativeDriverProcess, "next_action", interrupt)
     if mode == "429":
         transport.replies = [ProbeHTTPResponse(429, b"")]
     if mode == "revoked":
@@ -313,6 +359,7 @@ async def test_supervised_native_mission_execution(
             ),
         ),
         heartbeat_seconds=1,
+        native_driver_process=supervised,
         tool_runner_actor=tool_actor,
     )
     dispatcher = MissionDispatcher(executor)
@@ -336,7 +383,12 @@ async def test_supervised_native_mission_execution(
         binding = await registry.bind_allocated(
             session, coordinator=coordinator, lease_id=lease_id, provider_id=provider.profile.id
         )
-    result = await dispatcher.dispatch_one()
+    if restart:
+        with pytest.raises(SupervisorExit):
+            await dispatcher.dispatch_one()
+        result = await MissionDispatcher(replace(executor)).recover_one()
+    else:
+        result = await dispatcher.dispatch_one()
     assert result is not None
     current = await auth.ledger.current()
     async with sessions() as session:
@@ -366,13 +418,21 @@ async def test_supervised_native_mission_execution(
             and result.reason is RuntimeReason.CANDIDATE
         ), [(row.action, row.reason_code) for row in traces]
         assert result.lease_state is LeaseState.ACTIVE
-        assert len(transport.calls) == 3 and len(permits) == 2 and len(holds) == 7
+        if restart:
+            assert len(generations) == 8 + (restart != 7)
+            if restart != 7:
+                assert generations[-1] != generations[0]
+        elif supervised:
+            assert len(generations) == 9 and len(set(generations[:8])) == 1
+            assert generations[-1] != generations[0]
+        assert len(transport.calls) == 3 + supervised and len(permits) == 2 + supervised
+        assert len(holds) == 7 + 2 * supervised
         assert all(row.status == "settled" for row in holds)
-        assert current.checkpoint.checkpoint.consumed_steps == 8
+        assert current.checkpoint.checkpoint.consumed_steps == 8 + 2 * supervised
         assert len(restored) == 1
         assert sorted(
             row.details["step"] for row in traces if row.action == "runtime.boundary.committed"
-        ) == list(range(6))
+        ) == list(range(6 + 2 * supervised))
         snapshots = await executor.custody.load(coordinator, binding)
         assert snapshots.candidate.as_dict()["main.sh"] == FIXED_SCRIPT
         assert current.verified_artifact_digest == snapshots.candidate.digest

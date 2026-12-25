@@ -2,7 +2,7 @@
 
 Only installed worker code may construct this service. No model/API chooses
 the identity, provider, oracle, credential resolver, or repository adapter.
-This is an at-most-once bounded local execution, not process-loss recovery.
+A replacement supervisor may continue only under the original live lease.
 """
 
 import asyncio
@@ -56,11 +56,13 @@ from aeo_platform.provider_probe import SecretResolver
 from aeo_platform.provider_registry import PostgresProviderRegistry
 from aeo_platform.provider_transport import DNSResolver, ProbeTransport
 from aeo_platform.runtime_authority import TenantProviderBroker
+from aeo_platform.runtime_boundaries import BoundaryPhase
 from aeo_platform.runtime_boundary_custody import RuntimeBoundaryCustody
 from aeo_platform.runtime_ledger import PostgresRuntimeLedger
 from aeo_platform.runtime_protocol import encode_document
 from aeo_platform.runtime_tool_authority import PostgresToolAuthorizationFactory
 from aeo_platform.runtime_tools import RuntimeToolGateway, RuntimeToolRegistry
+from aeo_platform.supervisor_lock import supervisor_lock
 from aeo_platform.verification import IndependentVerifier
 from aeo_platform.workspace_tools import MissionWorkspace, PublicTest, workspace_tools
 
@@ -132,6 +134,7 @@ class LocalMissionExecutor:
     outcome_observer: OutcomeObserver | None = field(default=None, repr=False)
     heartbeat_seconds: int = 2
     tool_runner_actor: Principal = field(kw_only=True)
+    native_driver_process: bool = field(default=False, kw_only=True)
     draft_repository: PublishedRepository | None = field(default=None, kw_only=True)
     draft_delivery: (
         Callable[["LocalMissionExecutor", RuntimeBinding], Awaitable[MissionMutationResult]] | None
@@ -258,8 +261,45 @@ class LocalMissionExecutor:
 
         # start() handles uncertain preparation itself. Only a successful
         # one-use start entitles this worker to record its own run outcome.
-        workspace = await self.starter.start(self.coordinator, binding)
-        work = asyncio.create_task(self._execute(binding, workspace))
+        if self.native_driver_process:
+            with supervisor_lock(self.starter, lease_id, recover=False):
+                return await self._supervise(binding, recover=False)
+        return await self._supervise(binding, recover=False)
+
+    async def recover_active(self, lease_id):
+        if not self.native_driver_process:
+            raise LocalExecutionDenied("recovery_disabled")
+        with supervisor_lock(self.starter, lease_id, recover=True):
+            async with self.starter.sessions.begin() as session:
+                binding = await self.starter.authority.policy.providers.bind_executing(
+                    session,
+                    coordinator=self.coordinator,
+                    lease_id=lease_id,
+                    provider_id=self.provider_id,
+                )
+                mission, _, asset = await _current(
+                    session, self.coordinator, binding, {MissionState.EXECUTING}
+                )
+                if (
+                    binding.profile_digest not in self.allowed_profile_digests
+                    or mission.spec.outcome_measurement is not None
+                    or self.wants_draft(mission)
+                    or binding.principal.id
+                    in {self.runner_actor.id, self.verifier_actor.id, self.tool_runner_actor.id}
+                ):
+                    raise LocalExecutionDenied("recovery_scope_denied")
+                self.verification_seconds(binding, mission)
+                await self.starter.validate_recovery(session, mission, binding, asset)
+            return await self._supervise(binding, recover=True, protected=asset.protected_paths)
+
+    async def _supervise(self, binding, *, recover, protected=()):
+        if recover:
+            workspace = await self.starter.repositories.open_workspace(
+                self.starter.authority, binding, additional_protected_paths=protected
+            )
+        else:
+            workspace = await self.starter.start(self.coordinator, binding)
+        work = asyncio.create_task(self._execute(binding, workspace, recover=recover))
         heartbeat = asyncio.create_task(self._heartbeat(binding))
         try:
             done, _ = await asyncio.wait((work, heartbeat), return_when=asyncio.FIRST_COMPLETED)
@@ -300,7 +340,9 @@ class LocalMissionExecutor:
                     break
             await asyncio.sleep(self.heartbeat_seconds)
 
-    async def _execute(self, binding: RuntimeBinding, workspace: MissionWorkspace):
+    async def _execute(
+        self, binding: RuntimeBinding, workspace: MissionWorkspace, *, recover=False
+    ):
         authority = self.starter.authority
         access = await authority.check(binding)
         ledger = PostgresRuntimeLedger(self.starter.sessions, authority)
@@ -345,14 +387,22 @@ class LocalMissionExecutor:
                 ledger,
             ),
             transport=self.transport,
+            native_driver_process=self.native_driver_process,
             boundaries=RuntimeBoundaryCustody(
                 self.custody, self.coordinator, authority, workspace, registry, task
             ),
         )
-        result = await runtime.run(binding, task)
+        if recover:
+            cursor = await runtime.boundaries.restore_workspace(binding)
+            if cursor.phase is BoundaryPhase.CANDIDATE_READY:
+                return await self._verify_candidate(binding, workspace, authority)
+        result = await runtime.run(binding, task, recover=recover)
         if result.reason is not RuntimeReason.CANDIDATE:
             return await self._stop(binding, result.reason)
 
+        return await self._verify_candidate(binding, workspace, authority)
+
+    async def _verify_candidate(self, binding, workspace, authority):
         # Ignore the completion text. Only the permitted workspace bytes may
         # become a candidate, through durable ledger and artifact custody.
         await self.custody.seal(self.coordinator, workspace, authority)
@@ -408,11 +458,11 @@ class LocalMissionExecutor:
                 binding.mission_id,
                 binding.run_id,
                 completed.mission.state,
-                result.reason,
+                RuntimeReason.CANDIDATE,
                 LeaseState.RECONCILIATION_REQUIRED,
             )
         return LocalExecutionResult(
-            binding.mission_id, binding.run_id, current.state, result.reason, lease.state
+            binding.mission_id, binding.run_id, current.state, RuntimeReason.CANDIDATE, lease.state
         )
 
     async def _stop(self, binding: RuntimeBinding, reason: RuntimeReason):

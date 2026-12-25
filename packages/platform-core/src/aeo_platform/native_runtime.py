@@ -15,6 +15,11 @@ from aeo_contracts.runtime import (
     RuntimeTask,
 )
 
+from aeo_platform.native_driver_process import (
+    DriverExited,
+    DriverProtocolError,
+    NativeDriverProcess,
+)
 from aeo_platform.provider_transport import ProbeTransport, ProviderFailure
 from aeo_platform.runtime_authority import (
     PostgresRuntimeAuthority,
@@ -34,6 +39,7 @@ from aeo_platform.runtime_boundaries import (
 from aeo_platform.runtime_ledger import PostgresRuntimeLedger
 from aeo_platform.runtime_protocol import (
     SYSTEM,
+    NativeCall,
     NativeCompletion,
     encode_document,
     extract_usage,
@@ -61,11 +67,14 @@ class NativeRuntime:
     tools: RuntimeToolGateway
     transport: ProbeTransport
     boundaries: RuntimeBoundarySink | None = None
+    native_driver_process: bool = False
 
-    async def run(self, binding: RuntimeBinding, task: RuntimeTask) -> RuntimeOutcome:
+    async def run(
+        self, binding: RuntimeBinding, task: RuntimeTask, *, recover: bool = False
+    ) -> RuntimeOutcome:
         """Called only by the trusted scheduler. Result is transient candidate or stop.
 
-        No automatic retry/resume, provider fallback, approval or delivery.
+        Recovery requires a verified cursor. No automatic retry or provider fallback.
         Durable request operation IDs and tool intent records prohibit replay.
         """
         counters = _Counters()
@@ -84,7 +93,12 @@ class NativeRuntime:
                 candidate=candidate,
             )
 
+        driver = None
         try:
+            if type(self.native_driver_process) is not bool or (
+                self.native_driver_process and self.boundaries is None
+            ):
+                return outcome(RuntimeReason.AUTHORITY_DENIED)
             async with asyncio.timeout(30):
                 initial = await self.authority.check(binding)
             remaining = (initial.deadline - datetime.now(UTC)).total_seconds()
@@ -124,9 +138,131 @@ class NativeRuntime:
                     candidate_completion_digest=candidate,
                 )
 
+            restarted = False
+
+            async def confirm(cursor, **expected):
+                nonlocal driver, restarted
+                starting = driver is None
+                if starting:
+                    driver = await NativeDriverProcess.start(config, cursor)
+                try:
+                    if starting:
+                        pass  # Startup already installed the entire cursor.
+                    elif cursor.phase is not BoundaryPhase.PROVIDER_READY:
+                        await driver.provider_result(
+                            cursor.pending, cursor.candidate_completion_digest
+                        )
+                    elif cursor.steps:
+                        await driver.tool_result(cursor.history[-1].result)
+                    action = await driver.next_action()
+                except DriverExited as exit_error:
+                    # Only the dialogue process can be replaced. No effect, claim,
+                    # settlement or checkpoint write lives inside this retry scope.
+                    if (
+                        restarted
+                        or driver.returncode is None
+                        or driver.returncode != exit_error.returncode
+                        or driver.generation != exit_error.generation
+                    ):
+                        raise
+                    restarted = True
+                    restored = await self.boundaries.reload_live(binding)
+                    if restored.model_dump_json() != cursor.model_dump_json():
+                        raise DriverProtocolError() from None
+                    current = await self.authority.check(binding)
+                    if current.grant_digest != initial.grant_digest:
+                        raise RuntimeDenied(RuntimeReason.AUTHORITY_DENIED) from None
+                    lease = await self.broker.acquire(binding, current)
+                    scan_egress(
+                        [config, restored.model_dump(mode="json")],
+                        known_values=(lease.credential.get_secret_value(),),
+                    )
+                    del lease
+                    driver = await NativeDriverProcess.start(config, restored)
+                    if driver.generation == exit_error.generation:
+                        raise DriverProtocolError() from None
+                    action = await driver.next_action()
+                trusted = {
+                    "generation": driver.generation,
+                    "phase": cursor.phase.value,
+                    "steps": cursor.steps,
+                    "requests": cursor.requests,
+                    **expected,
+                }
+                if encode_document(action) != encode_document(trusted):
+                    raise DriverProtocolError()
+                current = await self.authority.check(binding)
+                if current.grant_digest != initial.grant_digest:
+                    raise RuntimeDenied(RuntimeReason.AUTHORITY_DENIED)
+
+            async def execute_tool(call, access):
+                counters.steps += 1
+                result = await self.tools.execute(binding, access, call)
+                # Keep protocol roles and call IDs; never interpolate
+                # provider/tool output into privileged system instructions.
+                messages.extend(native_exchange_messages(call, result))
+                if self.boundaries is not None:
+                    # The completed tool result must pass the same literal
+                    # credential scan before becoming a protected artifact.
+                    access = await self.authority.check(binding)
+                    if access.grant_digest != initial.grant_digest:
+                        raise RuntimeDenied(RuntimeReason.AUTHORITY_DENIED)
+                    credential_lease = await self.broker.acquire(binding, access)
+                    scan_egress(
+                        messages, known_values=(credential_lease.credential.get_secret_value(),)
+                    )
+                    del credential_lease
+                    history.append(
+                        BoundaryExchange(call=BoundaryCall.from_native(call), result=result)
+                    )
+                    await self.boundaries.record(
+                        binding, access, boundary(BoundaryPhase.PROVIDER_READY)
+                    )
+
             # The deadline starts from the real persisted mission start, not
             # from a model response or a restarted runtime's local clock.
             async with asyncio.timeout(remaining):
+                if recover:
+                    if not self.native_driver_process:
+                        raise DriverProtocolError()
+                    cursor = await self.boundaries.reload_live(binding)
+                    counters.requests, counters.steps = cursor.requests, cursor.steps
+                    schema_pin = cursor.schema_digest
+                    history.extend(cursor.history)
+                    for exchange in history:
+                        seen_ids.add(exchange.call.call_id)
+                        seen_proposals.add(exchange.call.proposal_digest)
+                        messages.extend(native_exchange_messages(exchange.call, exchange.result))
+                    schemas = self.tools.registry.schemas(initial)
+                    if (
+                        cursor.task_digest != task_pin
+                        or schema_pin != sha256_bytes(encode_document(schemas))
+                        or counters.requests > max_requests
+                        or counters.steps >= max_steps
+                    ):
+                        raise DriverProtocolError()
+                    config = {
+                        "task": task.model_dump(mode="json"),
+                        "model": initial.provider.profile.model,
+                        "schemas": schemas,
+                        "max_output_tokens": grant.max_output_tokens,
+                    }
+                    lease = await self.broker.acquire(binding, initial)
+                    scan_egress(
+                        [config, cursor.model_dump(mode="json")],
+                        known_values=(lease.credential.get_secret_value(),),
+                    )
+                    del lease
+                    if cursor.pending is not None:
+                        pending = cursor.pending
+                        await confirm(cursor, call=pending.model_dump(mode="json"))
+                        seen_ids.add(pending.call_id)
+                        seen_proposals.add(pending.proposal_digest)
+                        await execute_tool(
+                            NativeCall(pending.call_id, pending.name, pending.arguments), initial
+                        )
+                    elif cursor.phase is not BoundaryPhase.PROVIDER_READY:
+                        raise DriverProtocolError()
                 while counters.requests < max_requests and counters.steps < max_steps:
                     access = await self.authority.check(binding)
                     if access.grant_digest != initial.grant_digest:
@@ -151,6 +287,21 @@ class NativeRuntime:
                         or token_upper_estimate > grant.max_input_tokens
                     ):
                         return outcome(RuntimeReason.LIMIT_REACHED)
+                    if self.native_driver_process:
+                        cursor = boundary(BoundaryPhase.PROVIDER_READY)
+                        if driver is None and not recover:
+                            config = {
+                                "task": task.model_dump(mode="json"),
+                                "model": profile.model,
+                                "schemas": schemas,
+                                "max_output_tokens": grant.max_output_tokens,
+                            }
+                            # Do not send even a literal credential echo to the child.
+                            lease = await self.broker.acquire(binding, access)
+                            scan_egress(config, known_values=(lease.credential.get_secret_value(),))
+                            del lease
+                            await self.boundaries.record(binding, access, cursor)
+                        await confirm(cursor, document=document)
                     answer = await self._invoke(
                         binding,
                         access,
@@ -159,7 +310,9 @@ class NativeRuntime:
                         counters,
                         initial_boundary=(
                             boundary(BoundaryPhase.PROVIDER_READY)
-                            if self.boundaries is not None and counters.requests == 0
+                            if self.boundaries is not None
+                            and counters.requests == 0
+                            and not self.native_driver_process
                             else None
                         ),
                     )
@@ -169,14 +322,14 @@ class NativeRuntime:
                         return outcome(RuntimeReason.AUTHORITY_DENIED)
                     if answer.candidate is not None:
                         if self.boundaries is not None:
-                            await self.boundaries.record(
-                                binding,
-                                access,
-                                boundary(
-                                    BoundaryPhase.CANDIDATE_READY,
-                                    candidate=completion_digest(answer),
-                                ),
-                            )
+                            digest = completion_digest(answer)
+                            cursor = boundary(BoundaryPhase.CANDIDATE_READY, candidate=digest)
+                            await self.boundaries.record(binding, access, cursor)
+                            if self.native_driver_process:
+                                await confirm(cursor, candidate_digest=digest)
+                                if await driver.close() != 0:
+                                    raise DriverProtocolError()
+                                driver = None
                         return outcome(RuntimeReason.CANDIDATE, answer.candidate)
                     call = answer.call
                     if call is None:
@@ -193,35 +346,16 @@ class NativeRuntime:
                     seen_ids.add(call.call_id)
                     seen_proposals.add(proposal)
                     if self.boundaries is not None and self._checkpointable_call(access, call):
-                        await self.boundaries.record(
-                            binding,
-                            access,
-                            boundary(
-                                BoundaryPhase.TOOL_READY, pending=BoundaryCall.from_native(call)
-                            ),
-                        )
-                    counters.steps += 1
-                    result = await self.tools.execute(binding, access, call)
-                    # Keep protocol roles and call IDs; never interpolate
-                    # provider/tool output into privileged system instructions.
-                    messages.extend(native_exchange_messages(call, result))
-                    if self.boundaries is not None:
-                        # The completed tool result must pass the same literal
-                        # credential scan before becoming a protected artifact.
-                        access = await self.authority.check(binding)
-                        if access.grant_digest != initial.grant_digest:
-                            return outcome(RuntimeReason.AUTHORITY_DENIED)
-                        credential_lease = await self.broker.acquire(binding, access)
-                        scan_egress(
-                            messages, known_values=(credential_lease.credential.get_secret_value(),)
-                        )
-                        del credential_lease
-                        history.append(
-                            BoundaryExchange(call=BoundaryCall.from_native(call), result=result)
-                        )
-                        await self.boundaries.record(
-                            binding, access, boundary(BoundaryPhase.PROVIDER_READY)
-                        )
+                        pending = BoundaryCall.from_native(call)
+                        cursor = boundary(BoundaryPhase.TOOL_READY, pending=pending)
+                        await self.boundaries.record(binding, access, cursor)
+                        if self.native_driver_process:
+                            await confirm(cursor, call=pending.model_dump(mode="json"))
+                    elif self.native_driver_process:
+                        # Preserve metadata-only denials without permitting a claim.
+                        await self.tools.execute(binding, access, call, deny_only=True)
+                        return outcome(RuntimeReason.TOOL_DENIED)
+                    await execute_tool(call, access)
                 return outcome(RuntimeReason.LIMIT_REACHED)
         except RuntimeDenied as error:
             return outcome(error.reason)
@@ -231,6 +365,9 @@ class NativeRuntime:
             raise
         except Exception:
             return outcome(RuntimeReason.RECONCILIATION_REQUIRED)
+        finally:
+            if driver is not None:
+                await driver.kill()
 
     def _checkpointable_call(self, access, call):
         # Screening is not authority. Unknown/malformed proposals still reach

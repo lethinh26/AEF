@@ -43,6 +43,25 @@ the independent oracle registrations. Without these entries the public
 test tool is not exposed. Public execution remains subject to its exact
 tool authorization and budget.
 
+Set `"native_driver_process": true` in the protected worker manifest and
+restart the mission worker to opt in (strict boolean, default `false`).
+The installed Python interpreter must be able to launch the packaged
+`native_driver_child.py`. This isolated dialogue child is not a sandbox:
+the parent retains credentials, provider calls, permits and workspace access.
+Each proposed action must match the committed cursor and parent reconstruction.
+Only an observed child exit at a confirmed boundary permits one replacement
+per supervisor, after checking live lease, receipts, workspace and permit history.
+Timeout, corruption, drift or another exit stops execution without fallback.
+On startup the same installation also checks for one active mission. Keep the
+original private journal directory on local storage across restarts. The
+worker must obtain the OS lock on its existing supervisor marker, match the
+original lease, plan, oracle registrations and provider, and validate the
+checkpoint against the receipts. An interrupted provider call or tool action
+with uncertain results requires reconciliation. Never remove an active lock
+file to force a restart. Recovery applies to EXECUTING missions without
+outcome measurement or draft delivery. It cannot take over an expired lease.
+Look for `mission_recovered` or `mission_recovery_unavailable` in worker logs.
+
 `auto_schedule` is false by default: this worker only consumes existing
 allocations for its installed asset. When explicitly enabled, the scheduler
 configuration must have exactly one mission slot. Automated admission
@@ -236,7 +255,7 @@ relaxing any policy. Seven synthetic installation unit tests passed.
 The production HTTPS transport and mounted credential resolver are installed
 by the real CLI composition but have not been exercised against live provider
 credentials. The tests do not certify physical process termination, container
-janitor recovery, distributed workers, process-loss checkpoint resume,
+janitor recovery, distributed workers, recovery after lease expiry,
 production Docker isolation, actual outcome causality or delivery. A
 single service process hosts the logical independent runner in this slice;
 deployment-grade independent authentication and isolation remain open.

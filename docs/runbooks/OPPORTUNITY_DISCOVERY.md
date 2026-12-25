@@ -105,7 +105,7 @@ not rewritten.
 
 No schema migration was required; all fields use the existing JSON assessment
 and audit columns introduced by migration 0010. This task does not depend on
-the amended 0018 world-event migration or its unverified constraints.
+the 0018 world-event migration or its constraints.
 
 Final local command (only the previously authorized existing disposable DB):
 
